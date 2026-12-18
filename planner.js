@@ -1,5 +1,6 @@
 const rooms = ['Nursery', 'Toddlers', 'Pre-Kinder', 'Kinder'];
 const patternDefaults = [['06:30', 10], ['07:30', 30], ['08:30', 65], ['09:30', 100], ['14:30', 90], ['15:30', 75], ['16:30', 45], ['17:30', 20], ['18:00', 10]];
+let plannerStorageUnreadable = false, loadedPlannerPack = null;
 const $ = id => document.getElementById(id);
 const mins = s => { let a = s.split(':').map(Number); return a[0] * 60 + a[1]; };
 const fmt = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
@@ -262,6 +263,8 @@ $('capacities').innerHTML = rooms.map((r, i) => `<label style="display:inline-bl
 function snapshotRows() { return [...$('attendance').rows]; }
 function updateSnapshots() { let sel = $('balanceSnapshot'), old = sel.value; sel.innerHTML = snapshotRows().map((r, i) => `<option value="${i}">${i === 0 ? 'Daily bookings' : esc(r.querySelector('input').value)}</option>`).join(''); if ([...sel.options].some(o => o.value === old))
     sel.value = old; }
+ $('saveStatus').setAttribute('role', 'status');
+ $('saveStatus').setAttribute('aria-live', 'polite');
 function roomNeed(n, i) { return mixedNeed(n[2 * i], n[2 * i + 1], Number($("ratioU").value), Number($("ratioO").value)); }
 function opportunities(n, cap) { let out = []; for (let i = 0; i < 3; i++) {
     let j = i + 1;
@@ -310,7 +313,34 @@ $('inputs').addEventListener('input', () => { $('balanceResults').replaceChildre
 new MutationObserver(() => { updateSnapshots(); $('balanceResults').replaceChildren(); }).observe($('attendance'), { childList: true });
 updateSnapshots();
 function collectLocalPack() { return { combos: readCombos(), settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]), staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)), att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) })) }; }
+function validatePlannerBackup(pack) {
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+    const validCounts = values => values.every(value => typeof value === 'string' && /^\d+$/.test(value));
+    if (!record(pack) || !Array.isArray(pack.settings) || !Array.isArray(pack.staff) || !Array.isArray(pack.att))
+        throw Error('Invalid planner backup structure.');
+    if (!Array.isArray(pack.combos)) {
+        if (pack.combos !== undefined)
+            throw Error('Invalid planner room combinations.');
+        pack.combos = [];
+    }
+    if (!pack.settings.every(row => Array.isArray(row) && row.length === 2 && typeof row[0] === 'string' && ['string', 'boolean'].includes(typeof row[1])))
+        throw Error('Planner backup contains invalid settings.');
+    if (!pack.staff.every(row => Array.isArray(row) && row.length >= 8 && row.every(value => ['string', 'boolean'].includes(typeof value))))
+        throw Error('Planner backup contains an invalid educator row.');
+    if (!pack.att.length || !pack.att.every(row => record(row) && typeof row.base === 'boolean' && Array.isArray(row.v) && (row.base ? row.v.length === 8 && validCounts(row.v) : row.v.length === 9 && validTime(row.v[0]) && validCounts(row.v.slice(1)) && ['forecast', 'actual'].includes(row.kind))))
+        throw Error('Planner backup contains invalid attendance rows.');
+    if (!pack.att.some(row => row.base))
+        throw Error('Planner backup is missing daily bookings.');
+    if (!pack.combos.every(row => record(row) && Number.isInteger(row.a) && Number.isInteger(row.b) && row.a >= 0 && row.a < rooms.length && row.b >= 0 && row.b < rooms.length && row.a !== row.b && Number.isInteger(row.s) && Number.isInteger(row.e) && row.s >= 0 && row.e <= 1440 && row.e > row.s))
+        throw Error('Planner backup contains an invalid room combination.');
+    return pack;
+}
 function saveLocal() { try {
+    if (plannerStorageUnreadable) {
+        $('saveStatus').textContent = 'Saved planner could not be restored; existing data remains untouched.';
+        return;
+    }
     let pack = collectLocalPack();
     localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
     $('saveStatus').textContent = 'Saved on this browser';
@@ -322,7 +352,8 @@ function loadLocal() { try {
     let raw = localStorage.getItem('ratioflow-v7');
     if (!raw)
         return;
-    let p = JSON.parse(raw);
+    let p = validatePlannerBackup(JSON.parse(raw));
+    loadedPlannerPack = p;
     p.settings.forEach(([id, v]) => { if ($(id)) {
         if ($(id).type === 'checkbox')
             $(id).checked = v;
@@ -340,31 +371,33 @@ function loadLocal() { try {
     updateSnapshots();
 }
 catch (e) {
-    $('saveStatus').textContent = 'Saved data could not be restored';
+    plannerStorageUnreadable = true;
+    $('saveStatus').textContent = 'Saved planner could not be restored; existing data remains untouched.';
 } }
 $('saveLocal').onclick = saveLocal;
 $('clearLocal').onclick = () => { try {
     localStorage.removeItem('ratioflow-v7');
+    plannerStorageUnreadable = false;
+    loadedPlannerPack = null;
     $('saveStatus').textContent = 'Saved copy removed';
 }
 catch (e) {
     $('saveStatus').textContent = 'Storage unavailable';
 } };
 window.RatioFlowPlanner = {
-    exportBackup: collectLocalPack,
+    exportBackup() {
+        if (plannerStorageUnreadable)
+            throw Error('Saved planner could not be restored; the original data was left untouched.');
+        return collectLocalPack();
+    },
+    validateBackup: validatePlannerBackup,
     restoreBackup(pack) {
-        if (!pack || !Array.isArray(pack.settings) || !Array.isArray(pack.staff) || !Array.isArray(pack.att) || !Array.isArray(pack.combos))
-            throw Error('Invalid planner backup.');
-        localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+        localStorage.setItem('ratioflow-v7', JSON.stringify(validatePlannerBackup(pack)));
         location.reload();
     }
 };
 loadLocal();
-try {
-    let p = JSON.parse(localStorage.getItem("ratioflow-v7") || "{}");
-    (p.combos || []).forEach(addCombination);
-}
-catch (e) { }
+(loadedPlannerPack?.combos || []).forEach(addCombination);
 function mixedNeed(u, o, ru = 4, ro = 11) { let a = Math.ceil(u / ru); return a + Math.ceil(Math.max(0, o - (a * ru - u)) / ro); }
 function readCombos() { return [...$('combos').children].map((r, i) => { let [a, b] = [...r.querySelectorAll('select')].map(x => +x.value), [s, e] = [...r.querySelectorAll('input')].map(x => mins(x.value)); if (a === b || !Number.isFinite(s) || !Number.isFinite(e) || s % 5 || e % 5 || e <= s)
     throw Error('Room combination ' + (i + 1) + ': choose different rooms and valid five-minute times.'); return { a, b, s, e }; }); }

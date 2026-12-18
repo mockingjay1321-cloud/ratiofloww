@@ -1,0 +1,391 @@
+const { test, expect } = require('@playwright/test');
+
+const pages = ['Overview', 'Planner', 'Roster', 'Educators', 'Activities', 'Insights', 'Settings'];
+const workspaceBackup = (profiles = []) => ({
+  profiles,
+  days: {},
+  interval: 30,
+  templates: {}
+});
+const syntheticProfile = (id, name) => ({
+  id,
+  name,
+  room: 'Nursery',
+  qual: 'Diploma',
+  hours: 38,
+  due: 0,
+  start: '08:00',
+  end: '16:00'
+});
+const pageErrors = new WeakMap();
+
+test.beforeEach(async ({ page }) => {
+  const errors = [];
+  pageErrors.set(page, errors);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+});
+
+test.afterEach(async ({ page }) => {
+  expect(pageErrors.get(page)).toEqual([]);
+});
+
+test('loads without JavaScript errors and navigates every workspace tab', async ({ page }) => {
+  await expect(page.locator('#profileName')).toHaveValue('');
+  for (const name of pages) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('button', { name, exact: true })).toHaveClass(/selected/);
+  }
+});
+
+test('keeps unsaved workspace drafts when switching tabs', async ({ page }) => {
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.locator('#rfReason').fill('Maintain coverage until the next check-in');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await expect(page.locator('#rfReason')).toHaveValue('Maintain coverage until the next check-in');
+});
+
+test('creates, edits and deletes educator profiles, persisting changes after refresh', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Test Educator');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await expect(page.locator('#rfContent')).toContainText('Test Educator');
+
+  await page.locator('#rfContent tbody tr').filter({ hasText: 'Test Educator' }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#rfName').fill('Updated Test Educator');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await expect(page.locator('#rfContent')).toContainText('Updated Test Educator');
+  await expect(page.locator('#rfContent')).not.toContainText('Test Educator</td>');
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfContent')).toContainText('Updated Test Educator');
+  await page.locator('#rfContent tbody tr').filter({ hasText: 'Updated Test Educator' }).getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('#rfContent')).not.toContainText('Updated Test Educator');
+});
+
+test('reports storage failures and rolls back an unsaved workspace change', async ({ page }) => {
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'ratioflow-v9-workspace') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Not persisted');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await expect(page.locator('#rfStatus')).toContainText('Storage write failed');
+  await expect(page.locator('#rfContent')).not.toContainText('Not persisted');
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v9-workspace'))).toBeNull();
+});
+
+test('protects unreadable workspace data from overwrite and recovers via validated import', async ({ page }) => {
+  const corrupted = '{"profiles":[';
+  await page.evaluate(value => localStorage.setItem('ratioflow-v9-workspace', value), corrupted);
+  await page.reload();
+  await expect(page.locator('#rfStatus')).toContainText('existing data remains untouched');
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Do not overwrite old data');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await expect(page.locator('#rfStatus')).toContainText('Storage write failed');
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v9-workspace'))).toBe(corrupted);
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rfImport').setInputFiles({
+    name: 'recovery.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(workspaceBackup([syntheticProfile('recovered', 'Recovered profile')])) )
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Workspace restored successfully');
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfContent')).toContainText('Recovered profile');
+});
+
+test('captures planner shifts on a date and keeps dates independent', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.getByRole('button', { name: 'Save on this device' }).click();
+  await page.getByRole('button', { name: 'Roster', exact: true }).click();
+  const firstDate = await page.locator('#rfDate').inputValue();
+  await page.getByRole('button', { name: 'Capture planner shifts' }).click();
+  await expect(page.locator('#rfContent')).toContainText('Educator 1');
+
+  const nextDate = await page.evaluate(value => {
+    const date = new Date(`${value}T12:00:00`);
+    date.setDate(date.getDate() + 1);
+    return date.toLocaleDateString('en-CA');
+  }, firstDate);
+  await page.locator('#rfDate').fill(nextDate);
+  await page.locator('#rfDate').dispatchEvent('change');
+  await expect(page.locator('#rfContent')).not.toContainText('Educator 1');
+  await page.locator('#rfDate').fill(firstDate);
+  await page.locator('#rfDate').dispatchEvent('change');
+  await expect(page.locator('#rfContent')).toContainText('Educator 1');
+});
+
+test('exports workspace and planner JSON with expected data structures', async ({ page }) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+
+  const workspaceDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export workspace backup' }).click();
+  const workspace = await (await workspaceDownload).createReadStream();
+  let workspaceJson = '';
+  for await (const chunk of workspace) workspaceJson += chunk;
+  expect(JSON.parse(workspaceJson)).toMatchObject({ profiles: [], days: {}, interval: 30, templates: {} });
+
+  const plannerDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export planner backup' }).click();
+  const planner = await (await plannerDownload).createReadStream();
+  let plannerJson = '';
+  for await (const chunk of planner) plannerJson += chunk;
+  expect(JSON.parse(plannerJson)).toEqual(expect.objectContaining({
+    combos: expect.any(Array),
+    settings: expect.any(Array),
+    staff: expect.any(Array),
+    att: expect.any(Array)
+  }));
+});
+
+test('rejects invalid workspace JSON and preserves existing data', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Keep Existing');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.locator('#rfImport').setInputFiles({
+    name: 'invalid.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ profiles: 'not-an-array' }))
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Restore failed');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v9-workspace')).profiles[0].name)).toBe('Keep Existing');
+  await page.locator('#rfImport').setInputFiles({
+    name: 'invalid-profile.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(workspaceBackup([{ id: 'bad', name: 'Malformed profile' }])) )
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('invalid educator profile');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v9-workspace')).profiles[0].name)).toBe('Keep Existing');
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('#rfImport')).toHaveValue('');
+});
+
+test('preserves the current workspace when local storage rejects a restore', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Stored profile');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  const before = await page.evaluate(() => localStorage.getItem('ratioflow-v9-workspace'));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'ratioflow-v9-workspace') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rfImport').setInputFiles({
+    name: 'replacement.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(workspaceBackup([syntheticProfile('replacement', 'Replacement')])) )
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Restore failed');
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v9-workspace'))).toBe(before);
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfContent')).toContainText('Stored profile');
+  await expect(page.locator('#rfContent')).not.toContainText('Replacement');
+});
+
+test('imports a valid workspace backup after confirmation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Unsaved old profile');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rfImport').setInputFiles({
+    name: 'workspace.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(workspaceBackup([{ id: 'synthetic-1', name: 'Synthetic Educator', room: 'Nursery', qual: 'Diploma', hours: 38, due: 60, start: '08:00', end: '16:00' }])) )
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Workspace restored successfully');
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfName')).toHaveValue('');
+  await expect(page.locator('#rfContent')).not.toContainText('Unsaved old profile');
+  await expect(page.locator('#rfContent')).toContainText('Synthetic Educator');
+});
+
+test('cancelling a valid workspace restore keeps the current workspace', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Existing profile');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('#rfImport').setInputFiles({
+    name: 'replacement.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(workspaceBackup([syntheticProfile('replacement', 'Replacement')])) )
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Restore cancelled');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v9-workspace')).profiles[0].name)).toBe('Existing profile');
+});
+
+test('rejects invalid planner JSON without replacing saved planner data', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.locator('#staff input[type="text"]').first().fill('Preserved planner educator');
+  await page.getByRole('button', { name: 'Save on this device' }).click();
+  const before = await page.evaluate(() => localStorage.getItem('ratioflow-v7'));
+  const invalidBackup = JSON.parse(before);
+  invalidBackup.staff[0] = ['incomplete row'];
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.locator('#rfPlannerImport').setInputFiles({
+    name: 'invalid-planner.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(invalidBackup))
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('invalid educator row');
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v7'))).toBe(before);
+});
+
+test('cancelling planner restoration leaves the saved planner untouched', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.locator('#staff input[type="text"]').first().fill('Keep this planner');
+  await page.getByRole('button', { name: 'Save on this device' }).click();
+  const before = await page.evaluate(() => localStorage.getItem('ratioflow-v7'));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('#rfPlannerImport').setInputFiles({
+    name: 'valid-planner.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(before)
+  });
+  await expect(page.locator('#rfImportStatus')).toContainText('Restore cancelled');
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v7'))).toBe(before);
+});
+
+test('restores planner JSON and persists it across reload', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.getByRole('button', { name: 'Save on this device' }).click();
+  const plannerBackup = await page.evaluate(() => ({
+    ...JSON.parse(localStorage.getItem('ratioflow-v7')),
+    settings: [...JSON.parse(localStorage.getItem('ratioflow-v7')).settings.filter(([id]) => id !== 'profileName'), ['profileName', 'Restored planner']]
+  }));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rfPlannerImport').setInputFiles({
+    name: 'planner.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(plannerBackup))
+  });
+  await expect(page.locator('#profileName')).toHaveValue('Restored planner');
+  await page.reload();
+  await expect(page.locator('#profileName')).toHaveValue('Restored planner');
+});
+
+test('protects unreadable planner data from overwrite and recovers via validated import', async ({ page }) => {
+  const backup = await page.evaluate(() => {
+    const pack = window.RatioFlowPlanner.exportBackup();
+    pack.settings.find(([id]) => id === 'profileName')[1] = 'Recovered planner';
+    return JSON.stringify(pack);
+  });
+  const corrupted = '{"settings":[';
+  await page.evaluate(value => localStorage.setItem('ratioflow-v7', value), corrupted);
+  await page.reload();
+  await expect(page.locator('#saveStatus')).toContainText('existing data remains untouched');
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.locator('#staff input[type="text"]').first().fill('Do not overwrite planner data');
+  await page.getByRole('button', { name: 'Save on this device' }).click();
+  expect(await page.evaluate(() => localStorage.getItem('ratioflow-v7'))).toBe(corrupted);
+  await expect(page.locator('#saveStatus')).toContainText('existing data remains untouched');
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rfPlannerImport').setInputFiles({
+    name: 'planner-recovery.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(backup)
+  });
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await expect(page.locator('#profileName')).toHaveValue('Recovered planner');
+});
+
+test('records timestamped attendance without treating empty counts as zero', async ({ page }) => {
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm all room counts' }).click();
+  await expect(page.locator('#rfStatus')).toContainText('Could not save: Enter all counts');
+
+  for (let i = 0; i < 12; i++) await page.locator(`#rfC${i}`).fill(String(i % 3 === 0 ? 1 : 0));
+  await page.getByRole('button', { name: 'Confirm all room counts' }).click();
+  const snapshot = await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v9-workspace')).days[document.querySelector('#rfDate').value].checks[0]);
+  expect(snapshot.counts).toHaveLength(12);
+  expect(snapshot.counts[0]).toBe(1);
+  expect(snapshot.stamp).toEqual(expect.any(Number));
+});
+
+test('generates break and programming allocations and reports their outcomes', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  await expect(page.locator('#results')).toContainText('Educator entitlement tracker');
+  await expect(page.locator('#results')).toContainText('Programming minutes allocated / due');
+  await expect(page.locator('#refreshStatus')).toContainText('Schedule refreshed at');
+  const metrics = page.locator('#results .grid .card');
+  expect(Number(await metrics.nth(0).locator('.metric').textContent())).toBeGreaterThan(0);
+  await expect(page.locator('#results')).toContainText('120 minutes programming remains outstanding');
+
+  for (const booking of await page.locator('#attendance input[type="number"]').all()) await booking.fill('0');
+  const staffRows = page.locator('#staff tr');
+  for (let i = await staffRows.count() - 1; i > 0; i--) await staffRows.nth(i).getByRole('button', { name: 'Remove educator' }).click();
+  const educator = page.locator('#staff tr').first();
+  await educator.locator('input[type="time"]').nth(0).fill('08:00');
+  await educator.locator('input[type="time"]').nth(1).fill('16:00');
+  await educator.locator('select').nth(2).selectOption('None');
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  expect(Number(await page.locator('#results .grid .card').nth(1).locator('.metric').textContent())).toBeGreaterThan(0);
+  await expect(page.locator('#results')).toContainText('120 / 120');
+});
+
+test('calculates mixed-age ratios and offers a timed room combination form', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await expect(page.locator('#mixResult')).toContainText('Mixed minimum');
+  await expect(page.locator('#mixResult')).toContainText('Mixed minimum6');
+  await expect(page.locator('#mixResult')).toContainText('Numerical shortfall');
+  await page.locator('#mixE').fill('8');
+  await expect(page.locator('#mixResult')).toContainText('Potential numerical surplus');
+
+  const bookings = page.locator('#attendance input[type="number"]');
+  for (let i = 0; i < 8; i++) await bookings.nth(i).fill(String(i < 4 ? [1, 4, 1, 4][i] : 0));
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  const staffingTable = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Room-based staffing timeline' }) }).locator('table');
+  const staffingMinimumAt = time => staffingTable.locator('tbody tr').evaluateAll((rows, start) => {
+    const row = rows.find(candidate => candidate.cells[0].textContent.startsWith(start));
+    return row?.cells[4].textContent;
+  }, time);
+  expect(await staffingMinimumAt('10:00')).toBe('4');
+
+  await page.getByRole('button', { name: '+ Add room combination' }).click();
+  await expect(page.locator('#combos select')).toHaveCount(2);
+  await page.locator('#combos select').nth(1).selectOption('1');
+  await page.locator('#combos input[type="time"]').first().fill('10:00');
+  await page.locator('#combos input[type="time"]').last().fill('11:00');
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  await expect(page.locator('#results')).toContainText('Room-based staffing timeline');
+  expect(await staffingMinimumAt('10:00')).toBe('2');
+});
+
+test.fixme('a confirmed operations attendance snapshot updates the planner actual-attendance input', async ({ page }) => {
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  for (let i = 0; i < 12; i++) await page.locator(`#rfC${i}`).fill(String(i % 3 === 0 ? 1 : 0));
+  await page.getByRole('button', { name: 'Confirm all room counts' }).click();
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await expect(page.locator('#attMode')).toHaveValue('actual');
+  await expect(page.locator('#attendance')).toContainText('Actual');
+});
+
+test('keeps the workspace usable on a phone-sized viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Export workspace backup' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
