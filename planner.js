@@ -309,8 +309,9 @@ $('balanceSnapshot').onchange = scanBalance;
 $('inputs').addEventListener('input', () => { $('balanceResults').replaceChildren(); });
 new MutationObserver(() => { updateSnapshots(); $('balanceResults').replaceChildren(); }).observe($('attendance'), { childList: true });
 updateSnapshots();
+function collectLocalPack() { return { combos: readCombos(), settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]), staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)), att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) })) }; }
 function saveLocal() { try {
-    let pack = { combos: readCombos(), settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]), staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)), att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) })) };
+    let pack = collectLocalPack();
     localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
     $('saveStatus').textContent = 'Saved on this browser';
 }
@@ -349,6 +350,15 @@ $('clearLocal').onclick = () => { try {
 catch (e) {
     $('saveStatus').textContent = 'Storage unavailable';
 } };
+window.RatioFlowPlanner = {
+    exportBackup: collectLocalPack,
+    restoreBackup(pack) {
+        if (!pack || !Array.isArray(pack.settings) || !Array.isArray(pack.staff) || !Array.isArray(pack.att) || !Array.isArray(pack.combos))
+            throw Error('Invalid planner backup.');
+        localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+        location.reload();
+    }
+};
 loadLocal();
 try {
     let p = JSON.parse(localStorage.getItem("ratioflow-v7") || "{}");
