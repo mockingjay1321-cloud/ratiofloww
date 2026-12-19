@@ -259,15 +259,15 @@ test('autosaves separate planner drafts per date', async ({ page }) => {
   await expect(page.locator('#staff input[type="text"]').first()).toHaveValue('Date one educator');
 });
 
-test('preserves completed paid breaks during schedule regeneration', async ({ page }) => {
+test('preserves completed paid breaks and flags records after the hard cutoff', async ({ page }) => {
   await openTodayStep(page, 3);
   await addPlannerEducator(page, 'Educator 1');
   await fillBookings(page);
   await openTodayStep(page, 5);
   await page.locator('#rfPerson').fill('Educator 1');
   await page.locator('#rfType').selectOption('Paid break');
-  await page.locator('#rfAStart').fill('09:30');
-  await page.locator('#rfAEnd').fill('09:50');
+  await page.locator('#rfAStart').fill('14:20');
+  await page.locator('#rfAEnd').fill('14:40');
   await page.getByRole('button', { name: 'Record completed activity' }).click();
   await expect.poll(() => page.evaluate(() => window.RatioFlowWorkspace.completedActivities().map(activity => activity.type))).toContain('Paid break');
 
@@ -275,6 +275,7 @@ test('preserves completed paid breaks during schedule regeneration', async ({ pa
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   const tracker = page.locator('#results').getByRole('heading', { name: 'Educator entitlement tracker' }).locator('..');
   await expect(tracker).toContainText('Completed');
+  await expect(page.locator('#results')).toContainText('completed paid break: recorded after the 14:30 break cutoff');
 });
 
 test('does not treat a short paid break as a complete entitlement', async ({ page }) => {
@@ -528,6 +529,122 @@ test('generates break and programming allocations and reports their outcomes', a
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   expect(Number(await page.locator('#results .grid .card').nth(3).locator('.metric').textContent())).toBeGreaterThan(0);
   await expect(page.locator('#results')).toContainText('120 / 120');
+});
+
+test('shows two break lists, the 14:30 cutoff and early-shift handover', async ({ page }) => {
+  await seedSyntheticDay(page);
+  await openTodayStep(page, 4);
+  await page.getByRole('button', { name: 'Recalculate schedule' }).click();
+
+  const lists = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Break lists' }) });
+  await expect(lists).toContainText('Hard cutoff: no breaks after 14:30');
+  await expect(lists).toContainText('Educator 1 (Toddlers) 06:30–14:30');
+  await expect(lists).toContainText('Educator 2 (Nursery) 07:00–15:00');
+  await expect(lists.getByRole('heading', { name: /Break List 1/ })).toBeVisible();
+  await expect(lists.getByRole('heading', { name: /Break List 2/ })).toBeVisible();
+  const times = await lists.locator('tbody tr td:first-child').allTextContents();
+  for (const time of times) {
+    const end = Number(time.slice(-5, -3)) * 60 + Number(time.slice(-2));
+    expect(end).toBeLessThanOrEqual(14 * 60 + 30);
+  }
+});
+
+test('maps Break staff to the rooms of the two earliest shifts', async ({ page }) => {
+  await fillBookings(page, ['4', '0', '4', '0', '0', '0', '0', '0']);
+  await openTodayStep(page, 3);
+  for (const [name, room, start, finish] of [
+    ['Early Nursery educator', 'Nursery', '06:30', '14:30'],
+    ['Early Toddlers educator', 'Toddlers', '06:30', '14:30']
+  ]) {
+    const educator = await addPlannerEducator(page, name, { room, start, finish });
+    await educator.locator('select').nth(2).selectOption('None');
+  }
+  for (const [name, start] of [['Break cover 1', '08:00'], ['Break cover 2', '08:30']]) {
+    const cover = await addPlannerEducator(page, name, { room: 'Break staff', start, finish: '16:00', role: 'Floater' });
+    await cover.locator('select').nth(2).selectOption('None');
+  }
+  await openTodayStep(page, 4);
+  await page.locator('#advancedPlannerSettings summary').click();
+  await page.locator('#maxwork').fill('480');
+  await page.getByRole('button', { name: 'Recalculate schedule' }).click();
+
+  const lists = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Break lists' }) });
+  await expect(lists).toContainText('Handover rooms: Break cover 1 → Nursery at 14:30; Break cover 2 → Toddlers at 14:30');
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  await expect(review).not.toContainText('IMMEDIATE COVERAGE REVIEW');
+});
+
+test('previews manager cover and persists the applied strategy', async ({ page }) => {
+  await fillBookings(page, ['4', '0', '0', '0', '0', '0', '0', '0']);
+  await openTodayStep(page, 3);
+  const educator = await addPlannerEducator(page, 'Room educator', { room: 'Nursery', start: '07:00', finish: '14:00' });
+  await educator.locator('select').nth(2).selectOption('20 only');
+  await addPlannerEducator(page, 'Manager', { room: 'Nursery', start: '08:00', finish: '14:30', role: 'Management relief' });
+  const manager = page.locator('#staff tr').last();
+  await manager.locator('select').nth(2).selectOption('None');
+  await manager.locator('input[type="time"]').nth(2).fill('14:00');
+  await openTodayStep(page, 4);
+  await page.locator('#advancedPlannerSettings summary').click();
+  await page.locator('#maxwork').fill('480');
+  await page.getByRole('button', { name: 'Recalculate schedule' }).click();
+
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  const previewButton = review.getByRole('button', { name: 'Preview verified management relief cover' });
+  await expect(previewButton).toBeVisible();
+  await previewButton.click();
+  const preview = review.locator('[data-review-preview-panel]');
+  await expect(preview).toContainText('Required break issues change from 1 to 0');
+  await expect(preview).toContainText('Manager');
+  await preview.getByRole('button', { name: 'Apply tested cover plan' }).click();
+
+  await expect(page.locator('#breakCoverStrategy')).toHaveValue('manager');
+  await expect(page.locator('#results')).toContainText('No unresolved break, programming, or hard timing issues detected');
+  const date = await page.locator('#rfDate').inputValue();
+  await expect.poll(() => page.evaluate(value => {
+    const raw = localStorage.getItem('ratioflow-v7') || localStorage.getItem(`ratioflow-v7-draft:${value}`) || localStorage.getItem('ratioflow-v7-draft');
+    return JSON.parse(raw || 'null')?.settings.find(([id]) => id === 'breakCoverStrategy')?.[1] || null;
+  }, date)).toBe('manager');
+  await page.reload();
+  await openTodayStep(page, 4);
+  await expect(page.locator('#breakCoverStrategy')).toHaveValue('manager');
+
+  const nextDate = await page.evaluate(value => {
+    const date = new Date(`${value}T12:00:00`);
+    date.setDate(date.getDate() + 1);
+    return date.toLocaleDateString('en-CA');
+  }, date);
+  await page.locator('#rfDate').fill(nextDate);
+  await page.locator('#rfDate').dispatchEvent('change');
+  await openTodayStep(page, 4);
+  await expect(page.locator('#breakCoverStrategy')).toHaveValue('standard');
+  await page.locator('#rfDate').fill(date);
+  await page.locator('#rfDate').dispatchEvent('change');
+  await openTodayStep(page, 4);
+  await expect(page.locator('#breakCoverStrategy')).toHaveValue('manager');
+});
+
+test('previews planning-list cover and reports displaced planning time', async ({ page }) => {
+  await fillBookings(page, ['4', '0', '0', '0', '0', '0', '0', '0']);
+  await openTodayStep(page, 3);
+  const educator = await addPlannerEducator(page, 'Room educator', { room: 'Nursery', start: '07:00', finish: '14:00' });
+  await educator.locator('select').nth(2).selectOption('20 only');
+  const planning = await addPlannerEducator(page, 'Planning educator', { room: 'Toddlers', start: '08:00', finish: '14:30', due: '60' });
+  await planning.locator('select').nth(2).selectOption('None');
+  await openTodayStep(page, 4);
+  await page.getByRole('button', { name: 'Recalculate schedule' }).click();
+
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  const previewButton = review.getByRole('button', { name: 'Preview verified planning-list cover' });
+  await expect(previewButton).toBeVisible();
+  await previewButton.click();
+  const preview = review.locator('[data-review-preview-panel]');
+  await expect(preview).toContainText('Planning time displaced by cover: 20 minutes');
+  await expect(preview).toContainText('Requested programming still outstanding: 60 minutes');
+  await preview.getByRole('button', { name: 'Apply tested cover plan' }).click();
+
+  await expect(page.locator('#breakCoverStrategy')).toHaveValue('planning');
+  await expect(page.locator('#results')).toContainText('Break List 1 — Planning list cover: Planning educator');
+  await expect(page.locator('#results')).toContainText('60 minutes programming remains outstanding because planning time was used for break cover');
 });
 
 test('groups duplicate break warnings and keeps technical messages collapsed', async ({ page }) => {
