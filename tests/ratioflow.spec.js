@@ -346,6 +346,59 @@ test('generates break and programming allocations and reports their outcomes', a
   await expect(page.locator('#results')).toContainText('120 / 120');
 });
 
+test('groups duplicate break warnings and keeps technical messages collapsed', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  const breaks = review.locator('.review-issue').filter({ hasText: 'REQUIRED BREAKS OUTSTANDING' });
+
+  await expect(breaks).toContainText('3 educators · 150 min outstanding');
+  await expect(breaks.locator('.review-people > li')).toHaveCount(3);
+  await expect(breaks).toContainText('Paid break (20 min) not scheduled; Lunch (30 min) not scheduled');
+  await expect(breaks).toContainText('Cause: Available room cover is insufficient during candidate times');
+  await expect(breaks).toContainText('Consequence');
+  await expect(breaks).toContainText('General suggestions');
+  await expect(review.getByRole('link', { name: 'Review attendance' }).first()).toHaveAttribute('href', '#attendanceCard');
+
+  const technical = review.locator('details');
+  await expect(technical).not.toHaveAttribute('open', '');
+  await expect(technical).toContainText('validation: missing or incorrect Paid break');
+});
+
+test('previews an engine-verified earlier break window before applying it', async ({ page }) => {
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  for (const booking of await page.locator('#attendance input[type="number"]').all()) await booking.fill('0');
+  const staffRows = page.locator('#staff tr');
+  for (let i = await staffRows.count() - 1; i > 0; i--) await staffRows.nth(i).getByRole('button', { name: 'Remove educator' }).click();
+
+  const educator = page.locator('#staff tr').first();
+  await educator.locator('input[type="time"]').nth(0).fill('08:00');
+  await educator.locator('input[type="time"]').nth(1).fill('12:50');
+  await educator.locator('input[type="number"]').fill('0');
+  await page.locator('#gap').fill('30');
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  const previewButton = review.getByRole('button', { name: /Preview tested 09:30 break-window start/ });
+  await expect(previewButton).toBeVisible();
+  await previewButton.click();
+  const preview = review.locator('[data-review-preview-panel]');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('Required break issues change from 1 to 0');
+  await expect(preview).toContainText('09:30');
+  const apply = preview.getByRole('button', { name: 'Apply tested start and regenerate' });
+  await page.locator('#begin').fill('10:05');
+  await expect(apply).toBeDisabled();
+  await page.locator('#begin').fill('10:00');
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  await review.getByRole('button', { name: /Preview tested 09:30 break-window start/ }).click();
+  await apply.click();
+
+  await expect(page.locator('#begin')).toHaveValue('09:30');
+  await expect(page.locator('#results')).toContainText('No unresolved break, programming, or hard timing issues detected');
+  await expect(page.locator('#results')).toContainText('Scheduled');
+});
+
 test('calculates mixed-age ratios and offers a timed room combination form', async ({ page }) => {
   await page.getByRole('button', { name: 'Planner', exact: true }).click();
   await expect(page.locator('#mixResult')).toContainText('Mixed minimum');
@@ -387,5 +440,12 @@ test('keeps the workspace usable on a phone-sized viewport', async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Export workspace backup' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  await page.getByRole('button', { name: 'Planner', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate / refresh schedule' }).click();
+  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
+  await expect(review.locator('.review-issue').first()).toBeVisible();
+  await expect(review.getByRole('link', { name: 'Review attendance' }).first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
