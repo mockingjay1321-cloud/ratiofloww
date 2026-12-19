@@ -28,6 +28,7 @@ $('staff').addEventListener('change', e => {
 function addAttendance(a = ['12:00', '', '', '', '', '', '', '', ''], base = false) { let tr = document.createElement('tr'); tr.dataset.base = base ? '1' : '0'; tr.innerHTML = `<td>${base ? 'Daily bookings' : `<input type=time value="${esc(a[0])}"><select aria-label="Snapshot type"><option value="forecast">Forecast</option><option value="actual">Actual</option></select>`}</td>` + rooms.map((r, i) => `<td><input type=number min=0 value="${esc(a[1 + i * 2])}"> / <input type=number min=0 value="${esc(a[2 + i * 2])}"></td>`).join('') + `<td>${base ? '' : `<button onclick="this.closest('tr').remove()">×</button>`}</td>`; tr.querySelectorAll('input[type=number]').forEach((x, i) => x.setAttribute('aria-label', rooms[Math.floor(i / 2)] + (i % 2 ? ' age 3+' : ' under 3'))); tr.querySelector('input[type=time]')?.setAttribute('aria-label', 'Snapshot time'); $('attendance').append(tr); }
 addAttendance(['00:00', ...Array(8).fill('')], true);
 function generate() {
+    const breakCutoff = 14 * 60 + 30;
     let blank = [...document.querySelectorAll(".settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number]")].find(x => x.value.trim() === "");
     if (blank)
         throw Error("Complete all numeric fields; zero must be entered explicitly.");
@@ -58,8 +59,9 @@ function generate() {
         let lunchActivity = aggregateActivities(a[0], 'Lunch');
         return {
             id: i, name: a[0], room: Math.max(0, rooms.indexOf(a[1])), s: mins(a[2]), e: mins(a[3]),
+            breakStaff: a[1] === breakStaffRoom,
             float: a[1] === breakStaffRoom || a[4] === 'Floater' || a[4] === 'Management relief', relief: a[4] === 'Management relief',
-            ret: mins(a[5]), breaks: a[6], due: +a[7], self: checks[0].checked, selfTime: mins(a[9]),
+            ret: (a[1] === breakStaffRoom || a[4] === 'Floater') && a[4] !== 'Management relief' ? Math.min(mins(a[5]), breakCutoff) : mins(a[5]), breaks: a[6], due: +a[7], self: checks[0].checked, selfTime: mins(a[9]),
             completed: checks[1].checked || Boolean(completed.some(activity => activity.type === 'Paid break')),
             paidCompleted: paidActivity.duration > 0,
             paidTime: paidActivity.start,
@@ -70,6 +72,10 @@ function generate() {
             absent: checks[2].checked
         };
     }).filter(x => !x.absent).sort((a, b) => a.s - b.s || a.id - b.id);
+    let earlyFinishers = staff.filter(person => !person.float).sort((a, b) => a.s - b.s || a.id - b.id).slice(0, 2);
+    staff.filter(person => person.breakStaff).sort((a, b) => a.s - b.s || a.id - b.id).forEach((person, index) => {
+        person.handoverRoom = earlyFinishers[index]?.room ?? null;
+    });
     let rosteredStaff = staff.length;
     let att = [...$('attendance').rows].map(r => { let a = [...r.querySelectorAll('input')].map(x => x.value); return { t: r.dataset.base === '1' ? 0 : mins(a.shift()), n: a.map(Number), kind: r.dataset.base === '1' ? 'base' : r.querySelector('select').value }; }).sort((a, b) => a.t - b.t);
     let paid = +$('paid').value, meal = +$('meal').value, earliest = mins($('earliest').value), style = $('style').value, modeAtt = $('attMode').value;
@@ -84,6 +90,8 @@ function generate() {
         begin = Math.max(begin, now.getHours() * 60 + Math.floor(now.getMinutes() / 5) * 5);
     }
     let floats = staff.filter(x => x.float);
+    let standardFloats = floats.filter(x => !x.relief);
+    let managementFloats = floats.filter(x => x.relief);
     let early = mins($("earlyLunch").value), late = mins($("lateLunch").value), targetEnd = mins($("targetEnd").value);
     let preferred = x => x.s <= 420 ? early : x.s >= 600 ? late : Math.min(late, early + Math.round((x.s - 420) / 15) * 15);
     let inputIssues = [];
@@ -137,8 +145,13 @@ function generate() {
         let covering = ev.find(z => z.cover === x.id && z.s <= t && t < z.e);
         if (covering)
             c[covering.room]++;
-        else if (!x.float || t >= x.ret)
+        else if (!x.float)
             c[x.room]++;
+        else if (t >= x.ret) {
+            let room = x.breakStaff ? x.handoverRoom : x.room;
+            if (room !== null && room !== undefined)
+                c[room]++;
+        }
     } let g = groups(t), out = [0, 0, 0, 0]; c.forEach((v, i) => out[g[i]] += v); return out; };
     let safe = (z, ev) => { for (let t = z.s; t < z.e; t += 5) {
         let n = needs(t), before = counts(t, ev), after = counts(t, [...ev, z]);
@@ -148,7 +161,7 @@ function generate() {
     let free = (id, s, e, ev) => { for (let t = s; t < e; t += 5)
         if (busy(id, t, ev))
             return false; return true; };
-    function solve(mode) {
+    function solve(mode, coverPool = standardFloats, planningWindows = new Map()) {
         let ev = [], missing = [];
         let jobs = staff.map(x => ({ x, types: x.breaks === 'Both' ? ['Paid break', 'Lunch'] : x.breaks === '20 only' ? ['Paid break'] : x.breaks === '30 only' ? ['Lunch'] : [], done: [] }));
         for (let j of jobs) {
@@ -160,6 +173,8 @@ function generate() {
                         missing.push(x.name + ' — completed paid break: time is outside the shift');
                     }
                     else {
+                        if (z.e > breakCutoff)
+                            missing.push(x.name + ' — completed paid break: recorded after the 14:30 break cutoff');
                         if (!safe(z, ev))
                             missing.push(x.name + ' — completed paid break: coverage conflict needs review');
                         ev.push(z);
@@ -178,6 +193,8 @@ function generate() {
                         missing.push(x.name + ' — completed lunch: time is outside the shift');
                     }
                     else {
+                        if (z.e > breakCutoff)
+                            missing.push(x.name + ' — completed lunch: recorded after the 14:30 break cutoff');
                         if (!safe(z, ev))
                             missing.push(x.name + ' — completed lunch: coverage conflict needs review');
                         ev.push(z);
@@ -198,6 +215,8 @@ function generate() {
             if (x.completed) {
                 if (!Number.isFinite(t) || t % 5 || t < x.s || z.e > x.e)
                     throw Error(x.name + ' — completed break requires a valid time within shift');
+                if (z.e > breakCutoff)
+                    missing.push(x.name + ' — completed paid break: recorded after the 14:30 break cutoff');
                 if (!safe(z, ev))
                     missing.push(x.name + ' — historical completed break: review recorded coverage');
                 ev.push(z);
@@ -205,7 +224,7 @@ function generate() {
                 j.types = j.types.filter(k => k !== 'Paid break');
                 continue;
             }
-            if (j.types[0] !== 'Paid break' || x.float || !Number.isFinite(t) || t % 5 || t < x.s + delay || t > x.s + max || z.e > Math.min(x.e, begin) || !safe(z, ev)) {
+            if (j.types[0] !== 'Paid break' || x.float || !Number.isFinite(t) || t % 5 || t < x.s + delay || t > x.s + max || z.e > Math.min(x.e, begin, breakCutoff) || !safe(z, ev)) {
                 missing.push(x.name + ' — planned self-covered break not supported; retained in queue');
                 continue;
             }
@@ -214,9 +233,9 @@ function generate() {
             j.types.shift();
         }
         while (jobs.some(j => j.types.length)) {
-            let ready = jobs.filter(j => j.types.length).map(j => { let lunch = j.types[0] === 'Lunch', d = lunch ? meal : paid, prev = j.done.at(-1), lo = Math.max(begin, prev ? prev.e + gap : j.x.s + delay, lunch && mode !== 2 ? earliest : 0), hi = Math.min(j.x.e - d - (lunch ? tail : 0), (prev ? prev.e : j.x.s) + max); if (!lunch && j.types.length === 2)
-                hi = Math.min(hi, j.x.e - tail - meal - gap - paid); return { j, lunch, d, lo, hi }; }).sort((a, b) => ($('order20').checked ? Number(a.lunch) - Number(b.lunch) : 0) || (mode === 1 ? a.hi - b.hi : a.j.x.s - b.j.x.s) || a.hi - b.hi);
-            let { j, lunch, d, lo, hi } = ready[0], x = j.x, found = null, times = [], rejectedByConflict = false, rejectedByCoverage = false, rejectedByTiming = false;
+            let ready = jobs.filter(j => j.types.length).map(j => { let lunch = j.types[0] === 'Lunch', d = lunch ? meal : paid, prev = j.done.at(-1), lo = Math.max(begin, prev ? prev.e + gap : j.x.s + delay, lunch && mode !== 2 ? earliest : 0), latestByShift = Math.min(j.x.e - d - (lunch ? tail : 0), (prev ? prev.e : j.x.s) + max), hi = Math.min(latestByShift, breakCutoff - d); if (!lunch && j.types.length === 2)
+                hi = Math.min(hi, j.x.e - tail - meal - gap - paid); return { j, lunch, d, lo, hi, cutoffBlocked: latestByShift > breakCutoff - d }; }).sort((a, b) => ($('order20').checked ? Number(a.lunch) - Number(b.lunch) : 0) || (mode === 1 ? a.hi - b.hi : a.j.x.s - b.j.x.s) || a.hi - b.hi);
+            let { j, lunch, d, lo, hi, cutoffBlocked } = ready[0], x = j.x, found = null, times = [], rejectedByConflict = false, rejectedByCoverage = false, rejectedByTiming = false;
             for (let t = Math.ceil(lo / 5) * 5; t <= hi; t += 5)
                 times.push(t);
             let pref = lunch ? preferred(x) : lo;
@@ -233,14 +252,21 @@ function generate() {
                     rejectedByTiming = true;
                     continue;
                 }
-                let candidates = x.float && t + d <= Math.min(x.ret, x.e) ? [null] : [...floats.filter(f => f.id !== x.id && t >= f.s && t + d <= Math.min(f.e, f.ret) && free(f.id, t, t + d, ev)), null];
+                let canCover = f => {
+                    if (f.id === x.id || !free(f.id, t, t + d, ev))
+                        return false;
+                    if (f.planningCandidate)
+                        return (planningWindows.get(f.id) || []).some(window => t >= window.s && t + d <= window.e);
+                    return t >= f.s && t + d <= Math.min(f.e, f.ret);
+                };
+                let candidates = x.float && t + d <= Math.min(x.ret, x.e) ? [null] : [...coverPool.filter(canCover), null];
                 for (let f of candidates) {
                     let z = { who: x.id, cover: f?.id ?? null, room: x.room, s: t, e: t + d, type: j.types[0] };
                     if (!f && !(x.float && t + d <= x.ret) && Array.from({ length: d / 5 }, (_, i) => t + i * 5).some(q => counts(q, [...ev, z])[groups(q)[x.room]] < needs(q)[groups(q)[x.room]])) {
                         rejectedByCoverage = true;
                         continue;
                     }
-                    if (x.float && $('stagger').checked && mode !== 2 && ev.some(v => floats.some(k => k.id === v.who) && v.s < z.e && v.e > z.s)) {
+                    if (x.float && $('stagger').checked && mode !== 2 && ev.some(v => coverPool.some(k => k.id === v.who) && v.s < z.e && v.e > z.s)) {
                         rejectedByConflict = true;
                         continue;
                     }
@@ -257,7 +283,7 @@ function generate() {
                 j.done.push(found);
             }
             else {
-                let causes = !times.length ? ['Configured shift and timing limits leave no candidate time'] : [
+                let causes = !times.length ? [cutoffBlocked && lo > hi ? 'The 14:30 hard cutoff leaves no eligible time' : 'Configured shift and timing limits leave no candidate time'] : [
                     ...(rejectedByCoverage ? ['Available room cover is insufficient during candidate times'] : []),
                     ...(rejectedByTiming ? ['The configured continuous-work limit leaves no valid time'] : []),
                     ...(rejectedByConflict ? ['The educator or available cover is already scheduled at candidate times'] : [])
@@ -270,14 +296,18 @@ function generate() {
         }
         return { ev, missing };
     }
-    const allocateProgramming = (scheduled, windowStart) => {
+    const allocateProgramming = (scheduled, windowStart, coverPool = standardFloats, excludedProgrammingIds = new Set()) => {
         let allocated = [...scheduled], outstanding = [];
         for (let x of staff.filter(x => x.due > 0)) {
+            if (excludedProgrammingIds.has(x.id)) {
+                outstanding.push(x.name + ' — ' + x.due + ' minutes programming remains outstanding because planning time was used for break cover');
+                continue;
+            }
             let found = false, d = x.due;
             for (let t = Math.max(windowStart, x.s); t + d <= x.e && !found; t += 5) {
                 if (!free(x.id, t, t + d, allocated))
                     continue;
-                for (let f of [...floats.filter(f => f.id !== x.id), null]) {
+                for (let f of [...coverPool.filter(f => f.id !== x.id), null]) {
                     if (f && (t < f.s || t + d > Math.min(f.e, f.ret) || !free(f.id, t, t + d, allocated)))
                         continue;
                     let z = { who: x.id, cover: f?.id ?? null, room: x.room, s: t, e: t + d, type: 'Programming' };
@@ -294,12 +324,64 @@ function generate() {
         return { events: allocated, outstanding };
     };
     const configuredBegin = begin;
-    let tries = [solve(0), solve(1), solve(2)];
     let score = r => r.ev.reduce((sum, z) => sum + (z.type === "Lunch" ? Math.abs(z.s - preferred(staff.find(x => x.id === z.who))) : 0) + Math.max(0, z.e - targetEnd) * 5, 0);
-    tries.sort((a, b) => a.missing.length - b.missing.length || score(a) - score(b));
-    let selected = allocateProgramming(tries[0].ev, configuredBegin);
+    const chooseBreaks = (coverPool, planningWindows = new Map()) => {
+        let tries = [solve(0, coverPool, planningWindows), solve(1, coverPool, planningWindows), solve(2, coverPool, planningWindows)];
+        tries.sort((a, b) => a.missing.length - b.missing.length || score(a) - score(b));
+        return tries[0];
+    };
+    const breakTotals = scheduled => {
+        let count = 0, minutes = 0;
+        for (let educator of staff) {
+            let required = educator.breaks === 'Both' ? ['Paid break', 'Lunch'] : educator.breaks === '20 only' ? ['Paid break'] : educator.breaks === '30 only' ? ['Lunch'] : [];
+            for (let type of required) {
+                let allocations = scheduled.filter(event => event.who === educator.id && event.type === type);
+                let duration = type === 'Lunch' ? meal : paid;
+                let allocated = allocations.reduce((total, event) => total + event.e - event.s, 0);
+                if (allocations.length !== 1 || allocated !== duration) {
+                    count++;
+                    minutes += Math.max(0, duration - allocated);
+                }
+            }
+        }
+        return { count, minutes };
+    };
+    const standardBreaks = chooseBreaks(standardFloats);
+    const standardSchedule = allocateProgramming(standardBreaks.ev, configuredBegin, standardFloats);
+    const standardOutstanding = breakTotals(standardSchedule.events);
+    const improvesBreaks = scheduled => {
+        let outstanding = breakTotals(scheduled);
+        return outstanding.count < standardOutstanding.count || outstanding.count === standardOutstanding.count && outstanding.minutes < standardOutstanding.minutes;
+    };
+    let planningWindows = new Map();
+    for (let event of standardSchedule.events.filter(item => item.type === 'Programming')) {
+        let windows = planningWindows.get(event.who) || [];
+        windows.push({ s: event.s, e: event.e });
+        planningWindows.set(event.who, windows);
+    }
+    let planningCandidates = staff.filter(person => person.due > 0 && !person.float && planningWindows.has(person.id)).map(person => ({ ...person, planningCandidate: true }));
+    let planningProviderIds = new Set(planningCandidates.map(person => person.id));
+    let managerPool = [...standardFloats, ...managementFloats];
+    let planningPool = [...standardFloats, ...planningCandidates];
+    let managerBreaks = managementFloats.length ? chooseBreaks(managerPool) : null;
+    let planningBreaks = planningCandidates.length ? chooseBreaks(planningPool, planningWindows) : null;
+    let managerSchedule = managerBreaks ? allocateProgramming(managerBreaks.ev, configuredBegin, managerPool) : null;
+    let displacedPlanningIds = new Set((planningBreaks?.ev || []).filter(event => planningProviderIds.has(event.cover)).map(event => event.cover));
+    let planningSchedule = planningBreaks ? allocateProgramming(planningBreaks.ev, configuredBegin, standardFloats, displacedPlanningIds) : null;
+    let displacedPlanningMinutes = scheduled => scheduled.filter(event => event.type !== 'Programming' && planningProviderIds.has(event.cover)).reduce((total, event) => total + event.e - event.s, 0);
+    let fallbackCandidates = [];
+    if (managerBreaks && managerSchedule && managerSchedule.events.some(event => event.type !== 'Programming' && managementFloats.some(person => person.id === event.cover)) && improvesBreaks(managerSchedule.events))
+        fallbackCandidates.push({ strategy: 'manager', label: 'Management relief cover', events: managerSchedule.events, missing: [...managerBreaks.missing, ...managerSchedule.outstanding] });
+    if (planningBreaks && planningSchedule && planningSchedule.events.some(event => event.type !== 'Programming' && planningCandidates.some(person => person.id === event.cover)) && improvesBreaks(planningSchedule.events))
+        fallbackCandidates.push({ strategy: 'planning', label: 'Planning-list cover', events: planningSchedule.events, missing: [...planningBreaks.missing, ...planningSchedule.outstanding], planningDisplacedMinutes: displacedPlanningMinutes(planningSchedule.events), planningOutstandingMinutes: [...displacedPlanningIds].reduce((total, id) => total + staff.find(person => person.id === id).due, 0) });
+    let strategy = $('breakCoverStrategy')?.value || 'standard';
+    let selectedBreaks = strategy === 'manager' && managerBreaks ? managerBreaks : strategy === 'planning' && planningBreaks ? planningBreaks : standardBreaks;
+    let selectedCoverPool = strategy === 'manager' ? managerPool : strategy === 'planning' ? planningPool : standardFloats;
+    let selectedAllocationPool = strategy === 'manager' ? managerPool : standardFloats;
+    let selectedPlanningIds = strategy === 'planning' ? new Set(selectedBreaks.ev.filter(event => planningProviderIds.has(event.cover)).map(event => event.cover)) : new Set();
+    let selected = allocateProgramming(selectedBreaks.ev, configuredBegin, selectedAllocationPool, selectedPlanningIds);
     events = selected.events;
-    let missing = [...tries[0].missing, ...selected.outstanding];
+    let missing = [...selectedBreaks.missing, ...selected.outstanding];
     const outstandingTotals = scheduled => {
         let breakCount = 0, minutes = 0;
         for (let educator of staff) {
@@ -327,10 +409,9 @@ function generate() {
         if (proposedBegin < 0)
             continue;
         begin = proposedBegin;
-        let alternatives = [solve(0), solve(1), solve(2)];
-        alternatives.sort((a, b) => a.missing.length - b.missing.length || score(a) - score(b));
-        let alternative = allocateProgramming(alternatives[0].ev, proposedBegin);
-        let alternativeMissing = [...alternatives[0].missing, ...alternative.outstanding];
+        let alternativeBreaks = chooseBreaks(selectedCoverPool, planningWindows);
+        let alternative = allocateProgramming(alternativeBreaks.ev, proposedBegin, selectedAllocationPool);
+        let alternativeMissing = [...alternativeBreaks.missing, ...alternative.outstanding];
         begin = configuredBegin;
         let alternativeOutstanding = outstandingTotals(alternative.events);
         if (alternativeOutstanding.breakCount < currentOutstanding.breakCount || alternativeOutstanding.breakCount === currentOutstanding.breakCount && alternativeOutstanding.minutes < currentOutstanding.minutes) {
@@ -353,6 +434,10 @@ function generate() {
     }
     for (let z of events.filter(z => z.type === "Lunch" && z.s < earliest))
         warnings.push(staff.find(x => x.id === z.who).name + " — lunch earlier than preferred; review timing");
+    for (let z of events.filter(z => z.type !== 'Programming' && z.e > breakCutoff))
+        warnings.push(staff.find(x => x.id === z.who).name + ' — validation: break recorded after the 14:30 cutoff');
+    for (let person of staff.filter(person => person.breakStaff && person.handoverRoom === null))
+        warnings.push(person.name + ' — no early-shift room is available for post-list handover; not counted in room coverage');
     for (let z of events.filter(z => z.type !== "Programming" && !z.self && z.e > targetEnd))
         warnings.push(staff.find(x => x.id === z.who).name + " — break extends beyond preferred list finish");
     for (let x of staff) {
@@ -390,8 +475,61 @@ function generate() {
     let breaks = rows.filter(z => z.type !== 'Programming'), program = rows.filter(z => z.type === 'Programming');
     let table = arr => `<table><thead><tr><th>Time</th><th>Educator</th><th>Activity</th><th>Room</th><th>Cover</th></tr></thead><tbody>${arr.map(z => `<tr><td>${fmt(z.s)}–${fmt(z.e)}</td><td>${esc(name(z.who))}</td><td>${z.type}</td><td>${rooms[z.room]}</td><td>${z.self ? (z.completed ? 'Self-covered (completed)' : 'Self-covered (planned)') : z.cover === null && !staff.find(x => x.id === z.who).float ? 'Internal room coverage' : esc(name(z.cover))}</td></tr>`).join('')}</tbody></table>`;
     let issues = [...missing, ...warnings];
-    latestReviewModel = { staff, events, breaks, program, issues, warnings, deficits, modeAtt, paid, meal, previewCandidate, liveMode };
+    let planningCoverProviders = planningCandidates.filter(person => events.some(event => event.cover === person.id));
+    let coverProviders = [...floats, ...planningCoverProviders];
+    latestReviewModel = { staff, events, breaks, program, issues, warnings, deficits, modeAtt, paid, meal, previewCandidate, fallbackCandidates, breakCutoff, coverProviders, earlyFinishers, strategy, liveMode };
     $('results').innerHTML = `<div class="grid" style="margin-top:18px">${[['Educators on today’s team', rosteredStaff], ['Breaks scheduled', breaks.length], ['Programming hours', program.reduce((s, z) => s + z.e - z.s, 0) / 60], ['Coverage periods to review', deficits.length]].map(([a, b]) => `<div class=card><p>${a}</p><div class=metric>${b}</div></div>`).join('')}</div><div class=card><h2>Room-based staffing timeline</h2><p>Forecast or booking figures are not actual attendance. Working count excludes unassigned floaters, breaks and programming.</p><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Under 3</th><th>3+</th><th>Whole service (reference only)</th><th>Room/group min.</th><th>Assigned working</th><th>Local staffing shortfall</th></tr></thead><tbody>${ratioRows.map(r => `<tr><td>${fmt(r.s)}–${fmt(r.e)}</td><td>${r.u}</td><td>${r.o}</td><td>${r.whole}</td><td>${r.oper}</td><td>${r.working}</td><td>${r.short}</td></tr>`).join('')}</tbody></table></div></div><div class=card><h2>Schedule timeline</h2>${staff.map(x => `<div class=line><span>${esc(name(x.id))}</span><div class=track>${rows.filter(z => z.who === x.id || z.cover === x.id).map(z => `<div class=bar style="left:${(z.s - start) / (end - start) * 100}%;width:${(z.e - z.s) / (end - start) * 100}%;background:${z.type === 'Programming' ? '#a2d6c1' : z.type === 'Lunch' ? '#aabce9' : '#f2cf91'}" title="${fmt(z.s)}–${fmt(z.e)} ${esc(name(z.who))}">${fmt(z.s)} ${z.type}</div>`).join('')}</div></div>`).join('')}<p>${fmt(start)} – ${fmt(end)} · Bars include coverage duties.</p></div><div class=card><h2>Break lists</h2>${floats.map(f => `<h3>${esc(name(f.id))} — cover availability until ${fmt(f.ret)}</h3>${table(breaks.filter(z => z.cover === f.id || (z.cover === null && z.who === f.id)))}`).join('')}<h3>Internal room coverage</h3>${table(breaks.filter(z => z.cover === null && !z.self && !floats.some(f => f.id === z.who)))}<h3>Morning self-covered breaks</h3>${table(breaks.filter(z => z.self))}</div><div class=card><h2>Educator entitlement tracker</h2><table><thead><tr><th>Educator</th><th>Paid break</th><th>Lunch</th><th>Programming minutes allocated / due</th></tr></thead><tbody>${staff.map(x => { let status = k => { let z = breaks.find(z => z.who === x.id && z.type === k); return z ? (z.completed ? 'Completed' : 'Scheduled') : (x.breaks === 'Both' || x.breaks === (k === 'Lunch' ? '30 only' : '20 only') ? 'Not allocated' : 'Not required'); }; return `<tr><td>${esc(name(x.id))}</td><td>${status('Paid break')}</td><td>${status('Lunch')}</td><td>${program.filter(z => z.who === x.id).reduce((s, z) => s + z.e - z.s, 0)} / ${x.due}</td></tr>`; }).join('')}</tbody></table></div><div class=card><h2>Programming list</h2>${program.length ? table(program) : '<p>No requested programming block allocated.</p>'}</div><div class=card><h2>Review before use</h2>${issues.length ? issues.map(x => `<p class=warn>${esc(x)}</p>`).join('') : '<p class=good>No break timing warnings found; check coverage separately.</p>'}${deficits.map(z => `<p class=warn>${rooms[z.room]} ${fmt(z.s)}–${fmt(z.e)}: ${z.short} additional educator(s) indicated by ${modeAtt === 'actual' && att.some(a => a.kind === 'actual' && a.t === z.s) && z.e === z.s + 5 ? 'actual snapshot' : modeAtt === 'book' ? 'booking plan' : 'forecast'}.</p>`).join('')}<p>Room/group numerical checks govern scheduling. Whole-service minimum is reference only and never authorises coverage. Local shortages cannot be offset by surplus in another room. Existing shortages are flagged, not repaired. Floaters' own breaks before return assume they are not counted in room staffing. Three heuristic scheduling passes prioritise morning 20s and preferred lunch windows; earliest lunch is preferred; fallback may schedule earlier with warning. Existing shortages remain warnings. Scheduling may miss feasible arrangements. Floater return times are manual and remain hard limits. Programming can be adjacent to breaks but is not yet jointly optimised with them. Enter realistic morning attendance adjustments to validate self-coverage. Programming due is manually entered; no weekly persistence. Programming is allocated only when entered as due. No qualification or supervision checks.</p></div>`;
+}
+function decorateBreakList() {
+    let model = latestReviewModel;
+    let card = [...$('results').querySelectorAll('.card')].find(item => item.querySelector('h2')?.textContent === 'Break lists');
+    if (!model || !card)
+        return;
+    let handover = document.createElement('p');
+    let earlyShifts = model.earlyFinishers.map(person => `${person.name} (${rooms[person.room]}) ${fmt(person.s)}–${fmt(person.e)}`).join('; ');
+    let handovers = model.staff.filter(person => person.float).map(person => {
+        let room = person.breakStaff ? person.handoverRoom : person.room;
+        return `${person.name} → ${room === null || room === undefined ? 'unassigned' : rooms[room]} at ${fmt(person.ret)}`;
+    }).join('; ');
+    handover.textContent = `Hard cutoff: no breaks after 14:30. Early shifts: ${earlyShifts || 'none identified'}. Handover rooms: ${handovers || 'no break or floater staff'}. Coverage is checked against each room’s staffing requirement.`;
+    card.prepend(handover);
+    [...card.querySelectorAll('h3')].filter(heading => heading.textContent.includes('cover availability until')).forEach((heading, index) => {
+        let provider = model.staff.filter(person => person.float)[index];
+        if (!provider)
+            return;
+        let room = provider.breakStaff ? provider.handoverRoom : provider.room;
+        heading.textContent = `${provider.name} — cover availability until ${fmt(provider.ret)} · Break List ${index + 1} → ${room === null || room === undefined ? 'unassigned' : rooms[room]} at ${fmt(provider.ret)}`;
+    });
+    for (let provider of model.coverProviders.filter(person => person.planningCandidate)) {
+        let entries = model.breaks.filter(event => event.cover === provider.id);
+        if (!entries.length)
+            continue;
+        let heading = document.createElement('h3');
+        let listNumber = [...card.querySelectorAll('h3')].filter(item => item.textContent.includes('cover availability until')).length + 1;
+        heading.textContent = `Break List ${listNumber} — Planning list cover: ${provider.name}`;
+        let table = document.createElement('table');
+        let thead = document.createElement('thead');
+        let header = document.createElement('tr');
+        for (let title of ['Time', 'Educator', 'Activity', 'Room', 'Cover']) {
+            let cell = document.createElement('th');
+            cell.textContent = title;
+            header.append(cell);
+        }
+        thead.append(header);
+        let tbody = document.createElement('tbody');
+        for (let event of entries) {
+            let row = document.createElement('tr');
+            let educator = model.staff.find(person => person.id === event.who);
+            for (let value of [`${fmt(event.s)}–${fmt(event.e)}`, educator?.name || 'Educator', event.type, rooms[event.room], provider.name]) {
+                let cell = document.createElement('td');
+                cell.textContent = value;
+                row.append(cell);
+            }
+            tbody.append(row);
+        }
+        table.append(thead, tbody);
+        card.append(heading, table);
+    }
 }
 function refreshSchedule() {
     $('results').classList.remove('stale');
@@ -406,6 +544,7 @@ function refreshSchedule() {
     $('refreshStatus').textContent = 'Generating schedule…';
     try {
         generate();
+        decorateBreakList();
         groupReviewWarnings();
         $('refreshStatus').textContent = 'Schedule refreshed at ' + new Date().toLocaleTimeString();
         updateWorkflowProgress();
@@ -444,9 +583,9 @@ function groupReviewWarnings() {
     const programIssues = current.filter(item => item.programmingMinutes > 0);
     const programMinutes = programIssues.reduce((total, item) => total + item.programmingMinutes, 0);
     const historicalIssues = model.issues.filter(text => /historical completed break/.test(text));
-    const hardTimingIssues = model.warnings.filter(text => /validation: break timing conflict|exceeds continuous work limit/.test(text));
+    const hardTimingIssues = model.warnings.filter(text => /validation: break timing conflict|recorded after the 14:30 cutoff|exceeds continuous work limit/.test(text));
     const preferenceIssues = model.warnings.filter(text => /earlier than preferred|extends beyond preferred/.test(text));
-    const isClassified = text => /could not be allocated|validation: missing or incorrect|minutes programming remains outstanding|historical completed break|validation: break timing conflict|exceeds continuous work limit|earlier than preferred|extends beyond preferred/.test(text);
+    const isClassified = text => /could not be allocated|validation: missing or incorrect|minutes programming remains outstanding|historical completed break|validation: break timing conflict|recorded after the 14:30 cutoff|exceeds continuous work limit|earlier than preferred|extends beyond preferred/.test(text);
     const otherIssues = model.issues.filter(text => !isClassified(text));
     const coverageByRoom = rooms.map((room, index) => ({
         room,
@@ -472,8 +611,9 @@ function groupReviewWarnings() {
             });
             return `<li><strong>${esc(item.educator.name)}</strong><span>Entitlements: ${esc(missing)} · ${item.breakMinutes} min outstanding</span><small>Cause: ${esc([...new Set(cause)].join(' '))}</small></li>`;
         }).join('');
-        let previewAction = model.previewCandidate ? `<button type="button" class="review-action primary" data-review-preview>Preview tested ${fmt(model.previewCandidate.begin)} break-window start</button>` : '';
-        html += issueCard('red', 'RED · REQUIRED BREAKS OUTSTANDING', `${breakIssues.length} educator${breakIssues.length === 1 ? '' : 's'} · ${breakMinutes} min outstanding`, `<p>A required break remains unscheduled or incorrectly sized. The affected educators and entitlements are:</p><ul class="review-people">${affected}</ul><p><strong>Consequence:</strong> The day plan is incomplete until a manager resolves these break obligations.</p><p><strong>General suggestions — not verified until previewed:</strong></p><ol><li>Check the attendance counts, educator rooms and shifts, and available cover.</li><li>If no safe slot exists, arrange eligible cover or revise the roster; do not remove a required break just to clear the warning.</li><li>Regenerate and confirm the entitlement tracker shows each required break as scheduled or completed.</li></ol><div class="review-actions">${actionLink('attendanceCard', 'Review attendance')}${actionLink('staffCard', 'Review educator shifts')}${actionLink('rulesCard', 'Review timing rules')}${previewAction}</div>`);
+        let fallbackActions = model.fallbackCandidates.map(candidate => `<button type="button" class="review-action primary" data-review-preview data-review-strategy="${candidate.strategy}">Preview verified ${esc(candidate.label.toLowerCase())}</button>`).join('');
+        let previewAction = (model.previewCandidate ? `<button type="button" class="review-action primary" data-review-preview>Preview tested ${fmt(model.previewCandidate.begin)} break-window start</button>` : '') + fallbackActions;
+        html += issueCard('red', 'RED · REQUIRED BREAKS OUTSTANDING', `${breakIssues.length} educator${breakIssues.length === 1 ? '' : 's'} · ${breakMinutes} min outstanding`, `<p>A required break remains unscheduled or incorrectly sized. The affected educators and entitlements are:</p><ul class="review-people">${affected}</ul><p><strong>Consequence:</strong> The day plan is incomplete until a manager resolves these break obligations. Breaks cannot be scheduled after 14:30.</p><p><strong>Verified alternatives:</strong> Preview any option below before applying it. General suggestions still require manager review.</p><ol><li>Check the attendance counts, educator rooms and shifts, and available cover.</li><li>If no safe slot exists, arrange eligible cover or revise the roster; do not remove a required break just to clear the warning.</li><li>Regenerate and confirm the entitlement tracker shows each required break as scheduled or completed.</li></ol><div class="review-actions">${actionLink('attendanceCard', 'Review attendance')}${actionLink('staffCard', 'Review educator shifts')}${actionLink('rulesCard', 'Review timing rules')}${previewAction}</div>`);
     }
     if (historicalIssues.length) {
         html += issueCard('red', 'RED · VERIFY COMPLETED BREAK RECORD', 'Completed break coverage needs review', `<ul>${historicalIssues.map(text => `<li>${esc(text)}</li>`).join('')}</ul><p><strong>Consequence:</strong> The break is marked completed, but its coverage has not been verified by the planner.</p><p><strong>General suggestion:</strong> Check the recorded time and coverage against the actual day before relying on this record.</p><div class="review-actions">${actionLink('staffCard', 'Review break entries')}</div>`);
@@ -494,7 +634,7 @@ function groupReviewWarnings() {
     }
     if (!hasUnresolvedRequired)
         html += issueCard('green', 'GREEN · REQUIRED ITEMS SCHEDULED', 'No unresolved break, programming, or hard timing issues detected', `<p>Review the complete schedule and confirm real attendance, cover availability, qualifications, supervision, and local requirements before use.</p>`);
-    if (model.previewCandidate)
+    if (model.previewCandidate || model.fallbackCandidates.length)
         html += '<div class="review-preview" data-review-preview-panel hidden></div>';
     let technical = [...model.issues, ...model.deficits.map(item => `${rooms[item.room]} ${fmt(item.s)}–${fmt(item.e)}: ${item.short} additional educator(s) indicated by the current attendance inputs.`)];
     if (technical.length)
@@ -512,9 +652,11 @@ function groupReviewWarnings() {
             return;
         if (button.hasAttribute('data-review-preview')) {
             let panel = review.querySelector('[data-review-preview-panel]');
-            let candidate = model.previewCandidate;
+            let strategy = button.dataset.reviewStrategy;
+            let candidate = strategy ? model.fallbackCandidates.find(item => item.strategy === strategy) : model.previewCandidate;
             if (!panel || !candidate)
                 return;
+            panel.dataset.previewStrategy = strategy || '';
             let proposed = summarize(candidate.events);
             let pending = proposed.flatMap(item => [
                 ...item.breakProblems.map(problem => `${item.educator.name}: ${problem.type} ${problem.detail}`),
@@ -526,14 +668,23 @@ function groupReviewWarnings() {
                 let cover = item.self ? (item.completed ? 'self-covered, completed' : 'self-covered, planned') : item.cover === null && !educator?.float ? 'internal room coverage' : model.staff.find(person => person.id === item.cover)?.name || 'own break';
                 return `<li>${fmt(item.s)}–${fmt(item.e)} · ${esc(educator?.name || 'Educator')} · ${esc(item.type)} · ${esc(rooms[item.room])} · cover: ${esc(cover)}</li>`;
             }).join('');
-            panel.innerHTML = `<h4>Tested proposal: start break window at ${fmt(candidate.begin)}</h4><p>The existing scheduling engine tested this preference against the current shifts, attendance, and coverage constraints. Required break issues change from ${breakIssues.reduce((count, item) => count + item.breakProblems.length, 0)} to ${proposedBreakCount}.</p><p>This changes only the preferred break-window start. Confirm the earlier timing is operationally acceptable; the simulation does not verify qualifications or supervision.</p><ul class="review-preview-list">${scheduled || '<li>No breaks would be scheduled.</li>'}</ul>${pending.length ? `<p><strong>Still outstanding in this proposal:</strong></p><ul>${pending.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : '<p class="good">The simulation schedules all required break entitlements and programming minutes.</p>'}<div class="review-actions"><button type="button" class="review-action primary" data-review-apply>Apply tested start and regenerate</button><button type="button" class="review-action" data-review-cancel>Cancel preview</button></div>`;
+            let proposalTitle = strategy ? `use ${candidate.label.toLowerCase()}` : `start break window at ${fmt(candidate.begin)}`;
+            let proposalDetail = strategy
+                ? `This engine-tested option respects room coverage and the 14:30 break cutoff. Required break issues change from ${breakIssues.reduce((count, item) => count + item.breakProblems.length, 0)} to ${proposedBreakCount}.`
+                : `The existing scheduling engine tested this preference against the current shifts, attendance, and coverage constraints. Required break issues change from ${breakIssues.reduce((count, item) => count + item.breakProblems.length, 0)} to ${proposedBreakCount}.`;
+            let planningImpact = strategy === 'planning' ? `<p><strong>Planning time displaced by cover:</strong> ${candidate.planningDisplacedMinutes} minutes. <strong>Requested programming still outstanding:</strong> ${candidate.planningOutstandingMinutes} minutes.</p>` : '';
+            panel.innerHTML = `<h4>Tested proposal: ${proposalTitle}</h4><p>${proposalDetail}</p>${planningImpact}<p>The simulation does not verify qualifications or supervision.</p><ul class="review-preview-list">${scheduled || '<li>No breaks would be scheduled.</li>'}</ul>${pending.length ? `<p><strong>Still outstanding in this proposal:</strong></p><ul>${pending.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : '<p class="good">The simulation schedules all required break entitlements and programming minutes.</p>'}<div class="review-actions"><button type="button" class="review-action primary" data-review-apply>${strategy ? 'Apply tested cover plan' : 'Apply tested start and regenerate'}</button><button type="button" class="review-action" data-review-cancel>Cancel preview</button></div>`;
             panel.hidden = false;
         }
         else if (button.hasAttribute('data-review-cancel')) {
             review.querySelector('[data-review-preview-panel]').hidden = true;
         }
-        else if (button.hasAttribute('data-review-apply') && model.previewCandidate) {
-            $('begin').value = fmt(model.previewCandidate.begin);
+        else if (button.hasAttribute('data-review-apply')) {
+            let strategy = review.querySelector('[data-review-preview-panel]')?.dataset.previewStrategy;
+            if (strategy)
+                $('breakCoverStrategy').value = strategy;
+            else if (model.previewCandidate)
+                $('begin').value = fmt(model.previewCandidate.begin);
             markDirty();
             refreshSchedule();
         }
@@ -768,7 +919,7 @@ function collectLocalPack() {
         date: window.RatioFlowWorkspace?.date?.() || new Date().toLocaleDateString('en-CA'),
         mode: $('scheduleMode')?.value || 'planning',
         combos: readCombos(),
-        settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode,#scheduleMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]),
+        settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode,#scheduleMode,#breakCoverStrategy')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]),
         staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)),
         att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) }))
     };
@@ -792,6 +943,9 @@ function validatePlannerBackup(pack, allowIncomplete = false) {
     }
     if (!pack.settings.every(row => Array.isArray(row) && row.length === 2 && typeof row[0] === 'string' && ['string', 'boolean'].includes(typeof row[1])))
         throw Error('Planner backup contains invalid settings.');
+    let breakCoverStrategy = pack.settings.find(([id]) => id === 'breakCoverStrategy')?.[1];
+    if (breakCoverStrategy !== undefined && !['standard', 'manager', 'planning'].includes(breakCoverStrategy))
+        throw Error('Planner backup contains an invalid break cover strategy.');
     if (!pack.staff.every(row => Array.isArray(row) && row.length >= 8 && row.every(value => ['string', 'boolean'].includes(typeof value))))
         throw Error('Planner backup contains an invalid educator row.');
     if (!pack.att.length || !pack.att.every(row => record(row) && typeof row.base === 'boolean' && Array.isArray(row.v) && (row.base ? row.v.length === 8 && validCounts(row.v, true) : row.v.length === 9 && validTime(row.v[0]) && validCounts(row.v.slice(1)) && ['forecast', 'actual'].includes(row.kind))))
@@ -892,6 +1046,7 @@ catch (e) {
     $('saveStatus').textContent = 'Storage unavailable';
 } };
 function applyPlannerPack(p) {
+    $('breakCoverStrategy').value = 'standard';
     p.settings.forEach(([id, v]) => {
         if ($(id)) {
             if ($(id).type === 'checkbox')
@@ -931,12 +1086,15 @@ function loadDate(date, roster = [], initializeEmpty = false) {
             return;
         }
     }
-    else if (initializeEmpty) {
-        $('staff').replaceChildren();
-        if (Array.isArray(roster) && roster.length)
-            roster.forEach(a => addStaff(a.slice(0, 8)));
-        [...$('attendance').rows].filter(row => row.dataset.base !== '1').forEach(row => row.remove());
-        updateSnapshots();
+    else {
+        $('breakCoverStrategy').value = 'standard';
+        if (initializeEmpty) {
+            $('staff').replaceChildren();
+            if (Array.isArray(roster) && roster.length)
+                roster.forEach(a => addStaff(a.slice(0, 8)));
+            [...$('attendance').rows].filter(row => row.dataset.base !== '1').forEach(row => row.remove());
+            updateSnapshots();
+        }
     }
     if ($('scheduleMode') && (p?.mode || datePacks[date]?.mode))
         $('scheduleMode').value = p?.mode || datePacks[date].mode;
