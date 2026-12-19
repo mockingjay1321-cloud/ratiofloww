@@ -86,6 +86,28 @@ test('adds a saved educator profile to today with usual shifts', async ({ page }
   await expect(educator.locator('input[type="time"]').nth(1)).toHaveValue('16:00');
 });
 
+test('adds a saved Break staff profile as break-list cover', async ({ page }) => {
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await page.locator('#rfName').fill('Break cover educator');
+  await page.locator('#rfRoom').selectOption('Break staff');
+  await page.getByRole('button', { name: 'Save educator' }).click();
+  await expect(page.locator('#rfContent')).toContainText('Break staff');
+
+  await page.reload();
+  await openTodayStep(page, 3);
+  const option = page.locator('#savedEducatorSelect option').filter({ hasText: 'Break staff' });
+  await page.locator('#savedEducatorSelect').selectOption(await option.getAttribute('value'));
+  await page.getByRole('button', { name: 'Add to today' }).click();
+
+  const educator = page.locator('#staff tr').last();
+  await expect(educator.locator('input[type="text"]')).toHaveValue('Break cover educator');
+  await expect(educator.locator('select').nth(1)).toHaveValue('Floater');
+
+  await openTodayStep(page, 4);
+  await page.getByRole('button', { name: 'Recalculate schedule' }).click();
+  await expect(page.locator('#results')).toContainText('Break cover educator — cover availability');
+});
+
 test('reports storage failures and rolls back an unsaved workspace change', async ({ page }) => {
   await page.evaluate(() => {
     const original = Storage.prototype.setItem;

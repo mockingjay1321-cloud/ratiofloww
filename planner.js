@@ -652,7 +652,8 @@ $('pattern').innerHTML = patternDefaults.map(([t, p], i) => `<label style="displ
 $('actualAdd').onclick = () => { let now = new Date(), t = fmt(now.getHours() * 60 + Math.floor(now.getMinutes() / 5) * 5); addAttendance([t, ...[...$('attendance').lastElementChild.querySelectorAll('input[type=number]')].map(x => x.value)]); let r = $('attendance').lastElementChild; r.querySelector('select').value = 'actual'; $('attMode').value = 'actual'; markDirty(); };
 $('addAttendance').onclick = () => { addAttendance(); $('attendance').lastElementChild.querySelector('input[type=time]')?.focus(); };
 function addProfileToToday(profile) {
-    let row = addStaff([profile.name, profile.room, profile.start, profile.end, 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
+    let breakStaff = profile.room === 'Break staff';
+    let row = addStaff([profile.name, breakStaff ? rooms[0] : profile.room, profile.start, profile.end, breakStaff ? 'Floater' : 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
     markDirty();
     return row;
 }
