@@ -91,10 +91,99 @@ test('starts with no sample educators, bookings, room capacities or mixed-age va
     const backup = window.RatioFlowPlanner.exportBackup();
     return window.RatioFlowPlanner.validateBackup(backup).att[0].v;
   })).toEqual(Array(8).fill(''));
+  await expect(page.getByRole('button', { name: 'Try demonstration' })).toBeVisible();
   await page.getByRole('button', { name: 'Today', exact: true }).click();
   await expect(page.locator('#rfContent .rf-metrics')).toContainText('Not entered');
   await page.getByRole('button', { name: 'Educators', exact: true }).click();
   await expect(page.locator('#rfContent')).not.toContainText('Educator 1');
+});
+
+test('standard demonstration uses the scheduler and keeps programming in continuous covered blocks', async ({ page }) => {
+  await page.getByRole('button', { name: 'Try demonstration' }).click();
+  await expect(page.locator('#demoBanner')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.RatioFlowPlanner.getBookings().reduce((total, count) => total + count, 0))).toBe(57);
+  await expect(page.locator('#staff tr')).toHaveCount(18);
+  await expect(page.locator('#results')).toContainText('No unresolved break, programming, or hard timing issues detected');
+  await expect(page.locator('#results')).toContainText('Ava');
+
+  const programmingRows = page.locator('#results .card').filter({ hasText: 'Programming list' }).last().locator('tbody tr');
+  await expect(programmingRows).toHaveCount(4);
+  const blocks = await programmingRows.evaluateAll(rows => rows.map(row => ({
+    minutes: row.cells[0].textContent.split('–').map(value => value.trim()),
+    cover: row.cells[4].textContent.trim()
+  })));
+  expect(blocks.every(block => {
+    const [start, end] = block.minutes;
+    const toMinutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+    return toMinutes(end) - toMinutes(start) === 120 && block.cover && block.cover !== 'own break';
+  })).toBe(true);
+
+  await page.reload();
+  await expect(page.locator('#demoBanner')).toBeVisible();
+  await expect(page.locator('#results')).toContainText('No unresolved break, programming, or hard timing issues detected');
+});
+
+test('demo scenarios reset independently and exiting restores real data and drafts', async ({ page }) => {
+  const realData = await page.evaluate(() => {
+    const date = document.querySelector('#rfDate').value;
+    const workspace = {
+      profiles: [{ id: 'real-profile', name: 'Real Educator', room: 'Nursery', qual: 'Diploma', hours: 38, due: 0, start: '08:00', end: '16:00' }],
+      days: {},
+      interval: 30,
+      templates: {}
+    };
+    const pack = window.RatioFlowPlanner.exportBackup();
+    pack.att[0].v = Array(8).fill('0');
+    pack.settings = pack.settings.map(([id, value]) => id === 'profileName' ? [id, 'Real Centre'] : [id, value]);
+    localStorage.setItem('ratioflow-v9-workspace', JSON.stringify(workspace));
+    localStorage.setItem('ratioflow-v9-drafts', JSON.stringify({ [`${date}:Today`]: { rfNotes: 'Keep this unsaved draft' } }));
+    localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+    localStorage.setItem('ratioflow-v7-dates', JSON.stringify({ [date]: pack }));
+    return { date, workspace: JSON.stringify(workspace) };
+  });
+  await page.reload();
+  await expect(page.locator('#rfNotes')).toHaveValue('Keep this unsaved draft');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Load demonstration data' }).click();
+  await expect(page.locator('#demoBanner')).toBeVisible();
+  await expect(page.locator('#staff tr')).toHaveCount(18);
+
+  const realWorkspaceBeforeScenarios = await page.evaluate(() => localStorage.getItem('ratioflow-v9-workspace'));
+  expect(realWorkspaceBeforeScenarios).toBe(realData.workspace);
+  await page.getByRole('button', { name: 'Change scenario' }).click();
+  const scenarios = [
+    ['low-attendance', 40, 18],
+    ['staff-absence', 57, 17],
+    ['high-attendance', 67, 18],
+    ['afternoon-departures', 57, 18]
+  ];
+  for (const [scenario, bookings, staff] of scenarios) {
+    await page.locator('#demoScenarioSelect').selectOption(scenario);
+    await page.getByRole('button', { name: 'Load scenario' }).click();
+    await expect.poll(() => page.evaluate(() => window.RatioFlowStorage.getScenario())).toBe(scenario);
+    await expect.poll(() => page.evaluate(() => window.RatioFlowPlanner.getBookings().reduce((total, count) => total + count, 0))).toBe(bookings);
+    await expect(page.locator('#staff tr')).toHaveCount(18);
+    await expect.poll(() => page.evaluate(() => window.RatioFlowPlanner.getStaffCount())).toBe(staff);
+    if (scenario !== 'afternoon-departures') await page.getByRole('button', { name: 'Change scenario' }).click();
+  }
+  await page.getByRole('button', { name: 'Reset demo' }).click();
+  await expect.poll(() => page.evaluate(() => window.RatioFlowStorage.getScenario())).toBe('afternoon-departures');
+  await expect.poll(() => page.evaluate(() => window.RatioFlowPlanner.getBookings().reduce((total, count) => total + count, 0))).toBe(57);
+  await expect(page.getByRole('button', { name: 'Exit demo' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Insights' }).click();
+  await expect(page.locator('#rfContent')).toContainText('Demonstration history · previous 28 days');
+  await expect(page.locator('#rfContent')).toContainText('Average absolute forecast variance');
+  await page.reload();
+  await expect(page.locator('#demoBanner')).toBeVisible();
+  await page.getByRole('button', { name: 'Exit demo' }).click();
+  await expect(page.locator('#demoBanner')).toBeHidden();
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfContent')).toContainText('Real Educator');
+  await expect(page.locator('#rfNotes')).toHaveValue('Keep this unsaved draft');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v9-workspace')).profiles[0].name)).toBe('Real Educator');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ratioflow-v7')).settings.find(([id]) => id === 'profileName')[1])).toBe('Real Centre');
+  expect(realData.date).toBeTruthy();
 });
 
 test('keeps unsaved workspace drafts when switching tabs', async ({ page }) => {
@@ -556,7 +645,7 @@ test('generates break and programming allocations and reports their outcomes', a
   await page.locator('[data-workflow-step="4"]').click();
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   expect(Number(await page.locator('#results .grid .card').nth(3).locator('.metric').textContent())).toBeGreaterThan(0);
-  await expect(page.locator('#results')).toContainText('120 / 120');
+  await expect(page.locator('#results')).toContainText('0 / 120');
 });
 
 test('shows two break lists, the 14:30 cutoff and early-shift handover', async ({ page }) => {
@@ -650,28 +739,27 @@ test('previews manager cover and persists the applied strategy', async ({ page }
   await expect(page.locator('#breakCoverStrategy')).toHaveValue('manager');
 });
 
-test('previews planning-list cover and reports displaced planning time', async ({ page }) => {
+test('uses an educator on a list to cover programming and room breaks', async ({ page }) => {
   await fillBookings(page, ['4', '0', '0', '0', '0', '0', '0', '0']);
   await openTodayStep(page, 3);
   const educator = await addPlannerEducator(page, 'Room educator', { room: 'Nursery', start: '07:00', finish: '14:00' });
   await educator.locator('select').nth(2).selectOption('20 only');
   const planning = await addPlannerEducator(page, 'Planning educator', { room: 'Toddlers', start: '08:00', finish: '14:30', due: '60' });
   await planning.locator('select').nth(2).selectOption('None');
+  const listCover = await addPlannerEducator(page, 'List cover', { room: 'Break staff', start: '08:00', finish: '14:30', role: 'Floater' });
+  await listCover.locator('select').nth(2).selectOption('None');
   await openTodayStep(page, 4);
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
 
-  const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
-  const previewButton = review.getByRole('button', { name: 'Preview verified planning-list cover' });
-  await expect(previewButton).toBeVisible();
-  await previewButton.click();
-  const preview = review.locator('[data-review-preview-panel]');
-  await expect(preview).toContainText('Planning time displaced by cover: 20 minutes');
-  await expect(preview).toContainText('Requested programming still outstanding: 60 minutes');
-  await preview.getByRole('button', { name: 'Apply tested cover plan' }).click();
-
-  await expect(page.locator('#breakCoverStrategy')).toHaveValue('planning');
-  await expect(page.locator('#results')).toContainText('Break List 1 — Planning list cover: Planning educator');
-  await expect(page.locator('#results')).toContainText('60 minutes programming remains outstanding because planning time was used for break cover');
+  const programmingList = page.locator('#results .card').filter({ hasText: 'Programming list' });
+  await expect(programmingList).toContainText('Planning educator');
+  await expect(programmingList).toContainText('List cover');
+  const entitlements = page.locator('#results .card').filter({ hasText: 'Educator entitlement tracker' });
+  await expect(entitlements).toContainText('Planning educator');
+  await expect(entitlements).toContainText('60 / 60');
+  const breakLists = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Break lists' }) });
+  await expect(breakLists).toContainText('Room educator');
+  await expect(breakLists).toContainText('List cover');
 });
 
 test('groups duplicate break warnings and keeps technical messages collapsed', async ({ page }) => {

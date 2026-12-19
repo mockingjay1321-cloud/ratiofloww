@@ -9,6 +9,28 @@
 <body>
   <header><b>ratioflow.</b><span>DAILY OPERATIONS</span></header>
   <main>
+    <aside id="demoBanner" class="demo-banner" hidden aria-label="Demonstration mode">
+      <div>
+        <strong>You’re exploring RatioFlow with demonstration data.</strong>
+        <p>Feel free to make changes and explore how RatioFlow responds.</p>
+      </div>
+      <div class="demo-banner-actions">
+        <button type="button" id="changeDemoScenario">Change scenario</button>
+        <button type="button" id="resetDemo">Reset demo</button>
+        <button type="button" id="exitDemo">Exit demo</button>
+      </div>
+      <div id="demoScenarioPicker" class="demo-scenario-picker" hidden>
+        <label for="demoScenarioSelect">Choose a scenario</label>
+        <select id="demoScenarioSelect">
+          <option value="standard">Standard operating day</option>
+          <option value="low-attendance">Low attendance day</option>
+          <option value="staff-absence">Unexpected staff absence</option>
+          <option value="high-attendance">High attendance day</option>
+          <option value="afternoon-departures">Afternoon departures</option>
+        </select>
+        <button type="button" id="applyDemoScenario" class="primary">Load scenario</button>
+      </div>
+    </aside>
     <section class="rf-top">
       <div class="rf-date">
         <div><div class="eyebrow">CENTRE OPERATIONS</div><h1>Today</h1></div>
@@ -26,6 +48,10 @@
     </section>
 
     <section id="todayWorkflow" aria-label="Today's planning workflow">
+      <div class="workflow-demo-cta" id="workflowDemoCta">
+        <div><strong>Explore RatioFlow with a demonstration workspace</strong><span>Try a realistic childcare centre without changing your own data.</span></div>
+        <button type="button" id="tryDemoToday" class="primary">Try demonstration</button>
+      </div>
       <nav class="workflow-progress" aria-label="Today workflow steps">
         <button type="button" data-workflow-step="1"><span class="workflow-number">1</span><span><strong>Expected bookings</strong><small>Enter the day’s bookings</small></span><b data-step-status="1">In progress</b></button>
         <button type="button" data-workflow-step="2"><span class="workflow-number">2</span><span><strong>Actual attendance</strong><small>Confirm children present</small></span><b data-step-status="2">Next</b></button>
@@ -101,7 +127,7 @@
         </section>
 
         <section class="workflow-panel" id="workflowSchedule" data-workflow-panel="4">
-          <div class="workflow-panel-heading"><span>STEP 4</span><h2>Breaks and programming</h2><p>The schedule recalculates as bookings, attendance, or shifts change. Review issues before using the lists.</p></div>
+          <div class="workflow-panel-heading"><span>STEP 4</span><h2>Breaks and programming</h2><p>The schedule recalculates as bookings, attendance, or shifts change. Programming is off the floor and is planned as one continuous block, with cover from an educator on a list where feasible. Review issues before using the lists.</p></div>
           <div id="actions" class="workflow-actions">
             <input type="hidden" id="breakCoverStrategy" value="standard">
             <span id="autosaveUndo" class="autosave-undo">Changes save automatically on this device.</span>
@@ -165,7 +191,9 @@
       <div id="configurationContent"></div>
     </section>
   </main>
+  <script src="storage.js"></script>
   <script src="planner.js"></script>
   <script src="operations.js"></script>
+  <script src="demo.js"></script>
 </body>
 </html>
