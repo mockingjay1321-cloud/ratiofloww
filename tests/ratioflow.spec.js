@@ -22,6 +22,39 @@ const openTodayStep = async (page, step) => {
   await page.getByRole('button', { name: 'Today', exact: true }).click();
   await page.locator(`[data-workflow-step="${step}"]`).click();
 };
+const addPlannerEducator = async (page, name, { room = 'Nursery', start = '08:00', finish = '16:00', role = 'Room', due = '0' } = {}) => {
+  await page.getByRole('button', { name: '+ Add educator' }).click();
+  const educator = page.locator('#staff tr').last();
+  await educator.locator('input[type="text"]').fill(name);
+  await educator.locator('select').nth(0).selectOption(room);
+  await educator.locator('input[type="time"]').nth(0).fill(start);
+  await educator.locator('input[type="time"]').nth(1).fill(finish);
+  await educator.locator('select').nth(1).selectOption(role);
+  await educator.locator('input[type="number"]').fill(due);
+  return educator;
+};
+const fillBookings = async (page, values = Array(8).fill('0')) => {
+  await openTodayStep(page, 1);
+  for (let i = 0; i < values.length; i++) await page.locator('#attendance input[type="number"]').nth(i).fill(values[i]);
+};
+const seedSyntheticDay = async page => {
+  await fillBookings(page, ['9', '0', '8', '0', '0', '10', '0', '22']);
+  await openTodayStep(page, 3);
+  const educators = [
+    ['Educator 1', 'Toddlers', '06:30', '14:30', 'Room', 120],
+    ['Educator 2', 'Nursery', '07:00', '15:00', 'Room', 0],
+    ['Educator 3', 'Nursery', '08:00', '16:00', 'Room', 0],
+    ['Educator 4', 'Toddlers', '08:00', '16:00', 'Room', 0],
+    ['Educator 5', 'Kinder', '08:15', '16:15', 'Room', 0],
+    ['Educator 6', 'Kinder', '08:30', '16:30', 'Room', 0],
+    ['Educator 7', 'Kinder', '09:00', '17:00', 'Room', 0],
+    ['Educator 8', 'Toddlers', '09:30', '17:30', 'Floater', 0],
+    ['Educator 9', 'Pre-Kinder', '10:00', '18:30', 'Room', 0],
+    ['Educator 10', 'Nursery', '10:00', '18:30', 'Floater', 0]
+  ];
+  for (const [name, room, start, finish, role, due] of educators)
+    await addPlannerEducator(page, name, { room, start, finish, role, due: String(due) });
+};
 
 test.beforeEach(async ({ page }) => {
   const errors = [];
@@ -42,6 +75,26 @@ test('loads without JavaScript errors and navigates every workspace tab', async 
     await page.getByRole('button', { name, exact: true }).click();
     await expect(page.getByRole('button', { name, exact: true })).toHaveClass(/selected/);
   }
+});
+
+test('starts with no sample educators, bookings, room capacities or mixed-age values', async ({ page }) => {
+  await expect(page.locator('#staff tr')).toHaveCount(0);
+  await expect.poll(() => page.locator('#attendance input[type="number"]').evaluateAll(inputs => inputs.map(input => input.value))).toEqual(Array(8).fill(''));
+  await expect.poll(() => page.locator('#capacities input[type="number"]').evaluateAll(inputs => inputs.map(input => input.value))).toEqual(Array(4).fill(''));
+  await expect(page.locator('#mixU')).toHaveValue('');
+  await expect(page.locator('#mixO')).toHaveValue('');
+  await expect(page.locator('#mixE')).toHaveValue('');
+  await expect(page.locator('#bookingSummary')).toContainText('Enter bookings');
+  await expect(page.locator('#results')).toContainText('Enter daily bookings and educator shifts');
+  await expect(page.locator('[data-step-status="1"]')).toHaveText('In progress');
+  expect(await page.evaluate(() => {
+    const backup = window.RatioFlowPlanner.exportBackup();
+    return window.RatioFlowPlanner.validateBackup(backup).att[0].v;
+  })).toEqual(Array(8).fill(''));
+  await page.getByRole('button', { name: 'Today', exact: true }).click();
+  await expect(page.locator('#rfContent .rf-metrics')).toContainText('Not entered');
+  await page.getByRole('button', { name: 'Educators', exact: true }).click();
+  await expect(page.locator('#rfContent')).not.toContainText('Educator 1');
 });
 
 test('keeps unsaved workspace drafts when switching tabs', async ({ page }) => {
@@ -104,6 +157,7 @@ test('adds a saved Break staff profile as break-list cover', async ({ page }) =>
   await expect(educator.locator('select').nth(0)).toHaveValue('Break staff');
   await expect(educator.locator('select').nth(1)).toHaveValue('Floater');
 
+  await fillBookings(page);
   await openTodayStep(page, 4);
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   await expect(page.locator('#results')).toContainText('Break cover educator — cover availability');
@@ -111,12 +165,13 @@ test('adds a saved Break staff profile as break-list cover', async ({ page }) =>
 
 test('selecting Break staff in today roster assigns break-list cover', async ({ page }) => {
   await openTodayStep(page, 3);
-  const educator = page.locator('#staff tr').first();
+  const educator = await addPlannerEducator(page, 'Break cover educator');
   await educator.locator('select').nth(0).selectOption('Break staff');
   await expect(educator.locator('select').nth(1)).toHaveValue('Floater');
+  await fillBookings(page);
   await openTodayStep(page, 4);
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
-  await expect(page.locator('#results')).toContainText('Educator 1 — cover availability');
+  await expect(page.locator('#results')).toContainText('Break cover educator — cover availability');
 });
 
 test('reports storage failures and rolls back an unsaved workspace change', async ({ page }) => {
@@ -160,10 +215,11 @@ test('protects unreadable workspace data from overwrite and recovers via validat
 
 test('captures planner shifts on a date and keeps dates independent', async ({ page }) => {
   await openTodayStep(page, 3);
+  await addPlannerEducator(page, 'Date one educator');
   await page.getByRole('button', { name: 'Roster', exact: true }).click();
   const firstDate = await page.locator('#rfDate').inputValue();
   await page.getByRole('button', { name: 'Capture planner shifts' }).click();
-  await expect(page.locator('#rfContent')).toContainText('Educator 1');
+  await expect(page.locator('#rfContent')).toContainText('Date one educator');
 
   const nextDate = await page.evaluate(value => {
     const date = new Date(`${value}T12:00:00`);
@@ -172,17 +228,18 @@ test('captures planner shifts on a date and keeps dates independent', async ({ p
   }, firstDate);
   await page.locator('#rfDate').fill(nextDate);
   await page.locator('#rfDate').dispatchEvent('change');
-  await expect(page.locator('#rfContent')).not.toContainText('Educator 1');
+  await expect(page.locator('#rfContent')).not.toContainText('Date one educator');
   await page.locator('#rfDate').fill(firstDate);
   await page.locator('#rfDate').dispatchEvent('change');
-  await expect(page.locator('#rfContent')).toContainText('Educator 1');
+  await expect(page.locator('#rfContent')).toContainText('Date one educator');
 });
 
 test('autosaves separate planner drafts per date', async ({ page }) => {
   await openTodayStep(page, 3);
   const firstDate = await page.locator('#rfDate').inputValue();
+  await addPlannerEducator(page, 'Date one educator');
   await page.locator('#staff input[type="text"]').first().fill('Date one educator');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7-dates'))).toContain(firstDate);
+  await expect.poll(() => page.evaluate(date => localStorage.getItem(`ratioflow-v7-draft:${date}`), firstDate)).not.toBeNull();
 
   const nextDate = await page.evaluate(value => {
     const date = new Date(`${value}T12:00:00`);
@@ -192,9 +249,9 @@ test('autosaves separate planner drafts per date', async ({ page }) => {
   await page.locator('#rfDate').fill(nextDate);
   await page.locator('#rfDate').dispatchEvent('change');
   await openTodayStep(page, 3);
-  await page.getByRole('button', { name: '+ Add educator' }).click();
+  await addPlannerEducator(page, 'Date two educator');
   await page.locator('#staff input[type="text"]').first().fill('Date two educator');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7-dates'))).toContain(nextDate);
+  await expect.poll(() => page.evaluate(date => localStorage.getItem(`ratioflow-v7-draft:${date}`), nextDate)).not.toBeNull();
 
   await page.locator('#rfDate').fill(firstDate);
   await page.locator('#rfDate').dispatchEvent('change');
@@ -203,6 +260,9 @@ test('autosaves separate planner drafts per date', async ({ page }) => {
 });
 
 test('preserves completed paid breaks during schedule regeneration', async ({ page }) => {
+  await openTodayStep(page, 3);
+  await addPlannerEducator(page, 'Educator 1');
+  await fillBookings(page);
   await openTodayStep(page, 5);
   await page.locator('#rfPerson').fill('Educator 1');
   await page.locator('#rfType').selectOption('Paid break');
@@ -218,6 +278,9 @@ test('preserves completed paid breaks during schedule regeneration', async ({ pa
 });
 
 test('does not treat a short paid break as a complete entitlement', async ({ page }) => {
+  await openTodayStep(page, 3);
+  await addPlannerEducator(page, 'Educator 1');
+  await fillBookings(page);
   await openTodayStep(page, 5);
   await page.locator('#rfPerson').fill('Educator 1');
   await page.locator('#rfType').selectOption('Paid break');
@@ -232,8 +295,9 @@ test('does not treat a short paid break as a complete entitlement', async ({ pag
 
 test('stores and restores live scheduling mode', async ({ page }) => {
   await openTodayStep(page, 4);
+  const date = await page.locator('#rfDate').inputValue();
   await page.locator('#scheduleMode').selectOption('live');
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7-dates'))).not.toBeNull();
+  await expect.poll(() => page.evaluate(value => localStorage.getItem(`ratioflow-v7-draft:${value}`), date)).not.toBeNull();
   await page.reload();
   await openTodayStep(page, 4);
   await expect(page.locator('#scheduleMode')).toHaveValue('live');
@@ -346,7 +410,8 @@ test('cancelling a valid workspace restore keeps the current workspace', async (
 
 test('rejects invalid planner JSON without replacing saved planner data', async ({ page }) => {
   await openTodayStep(page, 3);
-  await page.locator('#staff input[type="text"]').first().fill('Preserved planner educator');
+  await addPlannerEducator(page, 'Preserved planner educator');
+  await fillBookings(page);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7'))).not.toBeNull();
   const before = await page.evaluate(() => localStorage.getItem('ratioflow-v7'));
   const invalidBackup = JSON.parse(before);
@@ -363,7 +428,8 @@ test('rejects invalid planner JSON without replacing saved planner data', async 
 
 test('cancelling planner restoration leaves the saved planner untouched', async ({ page }) => {
   await openTodayStep(page, 3);
-  await page.locator('#staff input[type="text"]').first().fill('Keep this planner');
+  await addPlannerEducator(page, 'Keep this planner');
+  await fillBookings(page);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7'))).not.toBeNull();
   const before = await page.evaluate(() => localStorage.getItem('ratioflow-v7'));
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -379,7 +445,8 @@ test('cancelling planner restoration leaves the saved planner untouched', async 
 
 test('restores planner JSON and persists it across reload', async ({ page }) => {
   await openTodayStep(page, 3);
-  await page.locator('#staff input[type="text"]').first().fill('Planner educator');
+  await addPlannerEducator(page, 'Planner educator');
+  await fillBookings(page);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('ratioflow-v7'))).not.toBeNull();
   const plannerBackup = await page.evaluate(() => ({
     ...JSON.parse(localStorage.getItem('ratioflow-v7')),
@@ -408,7 +475,7 @@ test('protects unreadable planner data from overwrite and recovers via validated
   await page.reload();
   await expect(page.locator('#saveStatus')).toContainText('existing data remains untouched');
   await openTodayStep(page, 3);
-  await page.locator('#staff input[type="text"]').first().fill('Do not overwrite planner data');
+  await addPlannerEducator(page, 'Do not overwrite planner data');
   await page.waitForTimeout(800);
   expect(await page.evaluate(() => localStorage.getItem('ratioflow-v7'))).toBe(corrupted);
   await expect(page.locator('#saveStatus')).toContainText('existing data remains untouched');
@@ -438,6 +505,7 @@ test('records timestamped attendance without treating empty counts as zero', asy
 });
 
 test('generates break and programming allocations and reports their outcomes', async ({ page }) => {
+  await seedSyntheticDay(page);
   await openTodayStep(page, 4);
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   await expect(page.locator('#results')).toContainText('Educator entitlement tracker');
@@ -463,6 +531,7 @@ test('generates break and programming allocations and reports their outcomes', a
 });
 
 test('groups duplicate break warnings and keeps technical messages collapsed', async ({ page }) => {
+  await seedSyntheticDay(page);
   await openTodayStep(page, 4);
   const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
   const breaks = review.locator('.review-issue').filter({ hasText: 'REQUIRED BREAKS OUTSTANDING' });
@@ -481,16 +550,9 @@ test('groups duplicate break warnings and keeps technical messages collapsed', a
 });
 
 test('previews an engine-verified earlier break window before applying it', async ({ page }) => {
-  await openTodayStep(page, 1);
-  for (const booking of await page.locator('#attendance input[type="number"]').all()) await booking.fill('0');
+  await fillBookings(page);
   await page.locator('[data-workflow-step="3"]').click();
-  const staffRows = page.locator('#staff tr');
-  for (let i = await staffRows.count() - 1; i > 0; i--) await staffRows.nth(i).getByRole('button', { name: 'Remove educator' }).click();
-
-  const educator = page.locator('#staff tr').first();
-  await educator.locator('input[type="time"]').nth(0).fill('08:00');
-  await educator.locator('input[type="time"]').nth(1).fill('12:50');
-  await educator.locator('input[type="number"]').fill('0');
+  const educator = await addPlannerEducator(page, 'Preview educator', { start: '08:00', finish: '12:50' });
   await page.locator('[data-workflow-step="4"]').click();
   await page.locator('#advancedPlannerSettings').locator('summary').click();
   await page.locator('#gap').fill('30');
@@ -520,6 +582,10 @@ test('previews an engine-verified earlier break window before applying it', asyn
 test('calculates mixed-age ratios and offers a timed room combination form', async ({ page }) => {
   await openTodayStep(page, 3);
   await page.locator('#staffCard details summary').click();
+  await expect(page.locator('#mixResult')).toContainText('Enter child and educator counts');
+  await page.locator('#mixU').fill('10');
+  await page.locator('#mixO').fill('28');
+  await page.locator('#mixE').fill('5');
   await expect(page.locator('#mixResult')).toContainText('Mixed minimum');
   await expect(page.locator('#mixResult')).toContainText('Mixed minimum6');
   await expect(page.locator('#mixResult')).toContainText('Numerical shortfall');
@@ -529,6 +595,8 @@ test('calculates mixed-age ratios and offers a timed room combination form', asy
   await page.locator('[data-workflow-step="1"]').click();
   const bookings = page.locator('#attendance input[type="number"]');
   for (let i = 0; i < 8; i++) await bookings.nth(i).fill(String(i < 4 ? [1, 4, 1, 4][i] : 0));
+  await page.locator('[data-workflow-step="3"]').click();
+  await addPlannerEducator(page, 'Mixed-age educator');
   await page.locator('[data-workflow-step="4"]').click();
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   const staffingTable = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Room-based staffing timeline' }) }).locator('table');
@@ -536,7 +604,7 @@ test('calculates mixed-age ratios and offers a timed room combination form', asy
     const row = rows.find(candidate => candidate.cells[0].textContent.startsWith(start));
     return row?.cells[4].textContent;
   }, time);
-  expect(await staffingMinimumAt('10:00')).toBe('4');
+  expect(await staffingMinimumAt('08:00')).toBe('4');
 
   await page.locator('[data-workflow-step="3"]').click();
   await page.getByRole('button', { name: '+ Add room combination' }).click();
@@ -566,6 +634,7 @@ test('keeps the workspace usable on a phone-sized viewport', async ({ page }) =>
   await expect(page.getByRole('button', { name: 'Export workspace backup' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
+  await seedSyntheticDay(page);
   await openTodayStep(page, 4);
   const review = page.locator('#results .card').filter({ has: page.getByRole('heading', { name: 'Review before use' }) });
   await expect(review.locator('.review-issue').first()).toBeVisible();
