@@ -107,6 +107,7 @@ function generate() {
     let floats = staff.filter(x => x.float);
     let standardFloats = floats.filter(x => !x.relief);
     let managementFloats = floats.filter(x => x.relief);
+    let managerPool = [...standardFloats, ...managementFloats];
     let early = mins($("earlyLunch").value), late = mins($("lateLunch").value), targetEnd = mins($("targetEnd").value);
     let preferred = x => x.s <= 420 ? early : x.s >= 600 ? late : Math.min(late, early + Math.round((x.s - 420) / 15) * 15);
     let inputIssues = [];
@@ -174,8 +175,8 @@ function generate() {
     let free = (id, s, e, ev) => { for (let t = s; t < e; t += 5)
         if (busy(id, t, ev))
             return false; return true; };
-    function solve(mode, coverPool = standardFloats, planningWindows = new Map()) {
-        let ev = [], missing = [];
+    function solve(mode, coverPool = standardFloats, planningWindows = new Map(), scheduled = []) {
+        let ev = [...scheduled], missing = [];
         let jobs = staff.map(x => ({ x, types: x.breaks === 'Both' ? ['Paid break', 'Lunch'] : x.breaks === '20 only' ? ['Paid break'] : x.breaks === '30 only' ? ['Lunch'] : [], done: [] }));
         for (let j of jobs) {
             let x = j.x;
@@ -317,13 +318,20 @@ function generate() {
                 continue;
             }
             let found = false, d = x.due;
-            for (let t = Math.max(windowStart, x.s); t + d <= x.e && !found; t += 5) {
+            let times = [];
+            for (let t = Math.max(windowStart, x.s); t + d <= x.e; t += 5)
+                times.push(t);
+            if (allocated.filter(event => event.type === 'Programming').length >= coverPool.length)
+                times.reverse();
+            for (let t of times) {
+                if (found)
+                    break;
                 if (!free(x.id, t, t + d, allocated))
                     continue;
-                for (let f of [...coverPool.filter(f => f.id !== x.id), null]) {
-                    if (f && (t < f.s || t + d > Math.min(f.e, f.ret) || !free(f.id, t, t + d, allocated)))
+                for (let f of coverPool.filter(f => f.id !== x.id)) {
+                    if (t < f.s || t + d > f.e || !free(f.id, t, t + d, allocated))
                         continue;
-                    let z = { who: x.id, cover: f?.id ?? null, room: x.room, s: t, e: t + d, type: 'Programming' };
+                    let z = { who: x.id, cover: f.id, room: x.room, s: t, e: t + d, type: 'Programming' };
                     if (safe(z, allocated)) {
                         allocated.push(z);
                         found = true;
@@ -338,8 +346,8 @@ function generate() {
     };
     const configuredBegin = begin;
     let score = r => r.ev.reduce((sum, z) => sum + (z.type === "Lunch" ? Math.abs(z.s - preferred(staff.find(x => x.id === z.who))) : 0) + Math.max(0, z.e - targetEnd) * 5, 0);
-    const chooseBreaks = (coverPool, planningWindows = new Map()) => {
-        let tries = [solve(0, coverPool, planningWindows), solve(1, coverPool, planningWindows), solve(2, coverPool, planningWindows)];
+    const chooseBreaks = (coverPool, planningWindows = new Map(), scheduled = []) => {
+        let tries = [solve(0, coverPool, planningWindows, scheduled), solve(1, coverPool, planningWindows, scheduled), solve(2, coverPool, planningWindows, scheduled)];
         tries.sort((a, b) => a.missing.length - b.missing.length || score(a) - score(b));
         return tries[0];
     };
@@ -359,8 +367,24 @@ function generate() {
         }
         return { count, minutes };
     };
-    const standardBreaks = chooseBreaks(standardFloats);
-    const standardSchedule = allocateProgramming(standardBreaks.ev, configuredBegin, standardFloats);
+    const programmingOutstanding = scheduled => staff.reduce((total, person) => total + Math.max(0, person.due - scheduled.filter(event => event.who === person.id && event.type === 'Programming').reduce((minutes, event) => minutes + event.e - event.s, 0)), 0);
+    const breaksFirst = chooseBreaks(standardFloats);
+    const programsAfterBreaks = allocateProgramming(breaksFirst.ev, configuredBegin, managerPool);
+    const programsFirst = allocateProgramming([], configuredBegin, managerPool);
+    const breaksAfterPrograms = chooseBreaks(standardFloats, new Map(), programsFirst.events);
+    const breaksFirstTotals = breakTotals(programsAfterBreaks.events);
+    const programsFirstTotals = breakTotals(breaksAfterPrograms.ev);
+    const preferProgramsFirst = programsFirstTotals.count < breaksFirstTotals.count ||
+        programsFirstTotals.count === breaksFirstTotals.count && programsFirstTotals.minutes < breaksFirstTotals.minutes ||
+        programsFirstTotals.count === breaksFirstTotals.count && programsFirstTotals.minutes === breaksFirstTotals.minutes &&
+            (programmingOutstanding(breaksAfterPrograms.ev) < programmingOutstanding(programsAfterBreaks.events) ||
+                programmingOutstanding(breaksAfterPrograms.ev) === programmingOutstanding(programsAfterBreaks.events) && score(breaksAfterPrograms) < score(breaksFirst));
+    const standardBreaks = preferProgramsFirst ? breaksAfterPrograms : breaksFirst;
+    const standardPrograms = preferProgramsFirst ? programsFirst : programsAfterBreaks;
+    const standardSchedule = {
+        events: preferProgramsFirst ? breaksAfterPrograms.ev : programsAfterBreaks.events,
+        outstanding: standardPrograms.outstanding
+    };
     const standardOutstanding = breakTotals(standardSchedule.events);
     const improvesBreaks = scheduled => {
         let outstanding = breakTotals(scheduled);
@@ -374,11 +398,11 @@ function generate() {
     }
     let planningCandidates = staff.filter(person => person.due > 0 && !person.float && planningWindows.has(person.id)).map(person => ({ ...person, planningCandidate: true }));
     let planningProviderIds = new Set(planningCandidates.map(person => person.id));
-    let managerPool = [...standardFloats, ...managementFloats];
     let planningPool = [...standardFloats, ...planningCandidates];
-    let managerBreaks = managementFloats.length ? chooseBreaks(managerPool) : null;
+    let managerPrograms = allocateProgramming([], configuredBegin, managerPool);
+    let managerBreaks = managementFloats.length ? chooseBreaks(managerPool, new Map(), managerPrograms.events) : null;
     let planningBreaks = planningCandidates.length ? chooseBreaks(planningPool, planningWindows) : null;
-    let managerSchedule = managerBreaks ? allocateProgramming(managerBreaks.ev, configuredBegin, managerPool) : null;
+    let managerSchedule = managerBreaks ? { events: managerBreaks.ev, outstanding: managerPrograms.outstanding } : null;
     let displacedPlanningIds = new Set((planningBreaks?.ev || []).filter(event => planningProviderIds.has(event.cover)).map(event => event.cover));
     let planningSchedule = planningBreaks ? allocateProgramming(planningBreaks.ev, configuredBegin, standardFloats, displacedPlanningIds) : null;
     let displacedPlanningMinutes = scheduled => scheduled.filter(event => event.type !== 'Programming' && planningProviderIds.has(event.cover)).reduce((total, event) => total + event.e - event.s, 0);
@@ -390,9 +414,7 @@ function generate() {
     let strategy = $('breakCoverStrategy')?.value || 'standard';
     let selectedBreaks = strategy === 'manager' && managerBreaks ? managerBreaks : strategy === 'planning' && planningBreaks ? planningBreaks : standardBreaks;
     let selectedCoverPool = strategy === 'manager' ? managerPool : strategy === 'planning' ? planningPool : standardFloats;
-    let selectedAllocationPool = strategy === 'manager' ? managerPool : standardFloats;
-    let selectedPlanningIds = strategy === 'planning' ? new Set(selectedBreaks.ev.filter(event => planningProviderIds.has(event.cover)).map(event => event.cover)) : new Set();
-    let selected = allocateProgramming(selectedBreaks.ev, configuredBegin, selectedAllocationPool, selectedPlanningIds);
+    let selected = strategy === 'planning' && planningSchedule ? planningSchedule : strategy === 'manager' && managerSchedule ? managerSchedule : standardSchedule;
     events = selected.events;
     let missing = [...selectedBreaks.missing, ...selected.outstanding];
     const outstandingTotals = scheduled => {
@@ -422,8 +444,9 @@ function generate() {
         if (proposedBegin < 0)
             continue;
         begin = proposedBegin;
-        let alternativeBreaks = chooseBreaks(selectedCoverPool, planningWindows);
-        let alternative = allocateProgramming(alternativeBreaks.ev, proposedBegin, selectedAllocationPool);
+        let alternativePrograms = allocateProgramming([], proposedBegin, selectedCoverPool);
+        let alternativeBreaks = chooseBreaks(selectedCoverPool, planningWindows, alternativePrograms.events);
+        let alternative = { events: alternativeBreaks.ev, outstanding: alternativePrograms.outstanding };
         let alternativeMissing = [...alternativeBreaks.missing, ...alternative.outstanding];
         begin = configuredBegin;
         let alternativeOutstanding = outstandingTotals(alternative.events);
@@ -719,7 +742,7 @@ function updateBookingSummary() {
     window.dispatchEvent(new CustomEvent('ratioflow:bookings-updated'));
 }
 function updateWorkflowProgress() {
-    const storedStep = Number(localStorage.getItem(workflowStorageKey)) || 1;
+    const storedStep = Number(RatioFlowStorage.getItem(workflowStorageKey)) || 1;
     const currentStep = Math.min(5, Math.max(1, storedStep));
     for (let step = 1; step <= 5; step++) {
         let button = document.querySelector(`[data-workflow-step="${step}"]`);
@@ -733,7 +756,7 @@ function updateWorkflowProgress() {
             : step === 2
                 ? !!window.RatioFlowWorkspace?.latestAttendance()?.stamp
                 : step === 3
-                    ? [...$('staff').rows].some(row => !row.querySelector('[aria-label="Educator absent"]')?.checked)
+                    ? [...$('staff').rows].some(row => !row.querySelector('[aria-label="Absent today"]')?.checked)
                     : step === 4
                         ? $('refreshStatus').textContent.startsWith('Schedule refreshed at') && !$('results').querySelector('.review-issue.severity-red,.review-issue.severity-orange')
                         : step === 5
@@ -774,7 +797,7 @@ function updateWorkflowProgress() {
     }
 }
 function selectWorkflowStep(step) {
-    localStorage.setItem(workflowStorageKey, String(step));
+    RatioFlowStorage.setItem(workflowStorageKey, String(step));
     updateWorkflowProgress();
     document.querySelector(`[data-workflow-panel="${step}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -795,25 +818,25 @@ function autoSaveAndUpdate() {
         if (plannerStorageUnreadable)
             throw Error('Saved planner could not be restored; existing data remains untouched.');
         if (blank) {
-            localStorage.setItem(draftKey, JSON.stringify(pack));
-            localStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
+            RatioFlowStorage.setItem(draftKey, JSON.stringify(pack));
+            RatioFlowStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
             $('saveStatus').textContent = 'Incomplete draft saved on this device';
             updateWorkflowProgress();
             refreshSchedule();
             return;
         }
-        let serialized = JSON.stringify(pack), previous = localStorage.getItem(key);
+        let serialized = JSON.stringify(pack), previous = RatioFlowStorage.getItem(key);
         if (previous && previous !== serialized)
-            localStorage.setItem(undoKey, previous);
+            RatioFlowStorage.setItem(undoKey, previous);
         validatePlannerBackup(pack);
-        localStorage.setItem(key, serialized);
-        let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+        RatioFlowStorage.setItem(key, serialized);
+        let datePacks = JSON.parse(RatioFlowStorage.getItem('ratioflow-v7-dates') || '{}');
         datePacks[pack.date] = pack;
-        localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
-        localStorage.removeItem(draftKey);
-        localStorage.removeItem(`ratioflow-v7-draft:${pack.date}`);
+        RatioFlowStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
+        RatioFlowStorage.removeItem(draftKey);
+        RatioFlowStorage.removeItem(`ratioflow-v7-draft:${pack.date}`);
         $('saveStatus').textContent = 'Saved just now';
-        $('undoLastChange').hidden = !localStorage.getItem(undoKey);
+        $('undoLastChange').hidden = !RatioFlowStorage.getItem(undoKey);
         refreshSchedule();
     }
     catch (error) {
@@ -978,27 +1001,27 @@ function saveLocal() { try {
     let blank = hasIncompletePlannerInput();
     if (blank) {
         validatePlannerBackup(pack, true);
-        localStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
+        RatioFlowStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
         $('saveStatus').textContent = 'Incomplete draft saved on this device';
         return;
     }
     validatePlannerBackup(pack);
-    localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
-    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    RatioFlowStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+    let datePacks = JSON.parse(RatioFlowStorage.getItem('ratioflow-v7-dates') || '{}');
     datePacks[pack.date] = pack;
-    localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
+    RatioFlowStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
     $('saveStatus').textContent = 'Saved on this browser';
 }
 catch (e) {
     $('saveStatus').textContent = 'Local saving unavailable';
 } }
 function loadLocal() { try {
-    let saved = localStorage.getItem('ratioflow-v7');
-    let draft = localStorage.getItem('ratioflow-v7-draft');
+    let saved = RatioFlowStorage.getItem('ratioflow-v7');
+    let draft = RatioFlowStorage.getItem('ratioflow-v7-draft');
     let date = window.RatioFlowWorkspace?.date?.();
-    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    let datePacks = JSON.parse(RatioFlowStorage.getItem('ratioflow-v7-dates') || '{}');
     let dateSaved = date ? datePacks[date] : null;
-    let dateDraft = date ? JSON.parse(localStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null') : null;
+    let dateDraft = date ? JSON.parse(RatioFlowStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null') : null;
     let globalDraft = draft ? JSON.parse(draft) : null;
     if (globalDraft && globalDraft.date && date && globalDraft.date !== date)
         globalDraft = null;
@@ -1033,14 +1056,14 @@ catch (e) {
 } }
 $('saveLocal').onclick = saveLocal;
 $('undoLastChange').onclick = () => {
-    let previous = localStorage.getItem('ratioflow-v7-undo');
+    let previous = RatioFlowStorage.getItem('ratioflow-v7-undo');
     if (!previous)
         return;
     try {
         validatePlannerBackup(JSON.parse(previous));
-        localStorage.setItem('ratioflow-v7', previous);
-        localStorage.removeItem('ratioflow-v7-undo');
-        localStorage.removeItem('ratioflow-v7-draft');
+        RatioFlowStorage.setItem('ratioflow-v7', previous);
+        RatioFlowStorage.removeItem('ratioflow-v7-undo');
+        RatioFlowStorage.removeItem('ratioflow-v7-draft');
         location.reload();
     }
     catch {
@@ -1048,9 +1071,9 @@ $('undoLastChange').onclick = () => {
     }
 };
 $('clearLocal').onclick = () => { try {
-    localStorage.removeItem('ratioflow-v7');
-    localStorage.removeItem('ratioflow-v7-draft');
-    localStorage.removeItem('ratioflow-v7-undo');
+    RatioFlowStorage.removeItem('ratioflow-v7');
+    RatioFlowStorage.removeItem('ratioflow-v7-draft');
+    RatioFlowStorage.removeItem('ratioflow-v7-undo');
     plannerStorageUnreadable = false;
     loadedPlannerPack = null;
     $('saveStatus').textContent = 'Saved copy removed';
@@ -1088,8 +1111,8 @@ function applyPlannerPack(p) {
     updateSnapshots();
 }
 function loadDate(date, roster = [], initializeEmpty = false) {
-    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
-    let dateDraft = JSON.parse(localStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null');
+    let datePacks = JSON.parse(RatioFlowStorage.getItem('ratioflow-v7-dates') || '{}');
+    let dateDraft = JSON.parse(RatioFlowStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null');
     let p = dateDraft || datePacks[date];
     if (p) {
         try {
@@ -1116,6 +1139,10 @@ function loadDate(date, roster = [], initializeEmpty = false) {
 }
 window.RatioFlowPlanner = {
     loadDate,
+    flush() {
+        clearTimeout(autoUpdateTimer);
+        autoSaveAndUpdate();
+    },
     syncCompletedActivities() {
         markDirty();
     },
@@ -1137,10 +1164,10 @@ window.RatioFlowPlanner = {
         return row ? [...row.querySelectorAll('input[type=number]')].map(input => input.value.trim() ? Number(input.value) : null) : [];
     },
     getStaffCount() {
-        return [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Educator absent"]')?.checked).length;
+        return [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Absent today"]')?.checked).length;
     },
     getStaffSummary() {
-        let rows = [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Educator absent"]')?.checked);
+        let rows = [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Absent today"]')?.checked);
         return {
             educators: rows.length,
             breakCover: rows.filter(row => ['Floater', 'Management relief'].includes(row.querySelectorAll('select')[1].value)).length,
@@ -1169,8 +1196,8 @@ window.RatioFlowPlanner = {
         let validated = validatePlannerBackup(pack);
         let date = validated.date || window.RatioFlowWorkspace?.date?.() || new Date().toLocaleDateString('en-CA');
         validated.date = date;
-        let previousPrimary = localStorage.getItem('ratioflow-v7');
-        let previousDatePacks = localStorage.getItem('ratioflow-v7-dates');
+        let previousPrimary = RatioFlowStorage.getItem('ratioflow-v7');
+        let previousDatePacks = RatioFlowStorage.getItem('ratioflow-v7-dates');
         let datePacks;
         try {
             datePacks = JSON.parse(previousDatePacks || '{}');
@@ -1180,18 +1207,18 @@ window.RatioFlowPlanner = {
         }
         datePacks[date] = validated;
         try {
-            localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
-            localStorage.setItem('ratioflow-v7', JSON.stringify(validated));
+            RatioFlowStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
+            RatioFlowStorage.setItem('ratioflow-v7', JSON.stringify(validated));
         }
         catch (error) {
-            if (previousPrimary === null) localStorage.removeItem('ratioflow-v7');
-            else localStorage.setItem('ratioflow-v7', previousPrimary);
-            if (previousDatePacks === null) localStorage.removeItem('ratioflow-v7-dates');
-            else localStorage.setItem('ratioflow-v7-dates', previousDatePacks);
+            if (previousPrimary === null) RatioFlowStorage.removeItem('ratioflow-v7');
+            else RatioFlowStorage.setItem('ratioflow-v7', previousPrimary);
+            if (previousDatePacks === null) RatioFlowStorage.removeItem('ratioflow-v7-dates');
+            else RatioFlowStorage.setItem('ratioflow-v7-dates', previousDatePacks);
             throw error;
         }
-        localStorage.removeItem('ratioflow-v7-draft');
-        localStorage.removeItem(`ratioflow-v7-draft:${date}`);
+        RatioFlowStorage.removeItem('ratioflow-v7-draft');
+        RatioFlowStorage.removeItem(`ratioflow-v7-draft:${date}`);
         location.reload();
     }
 };
