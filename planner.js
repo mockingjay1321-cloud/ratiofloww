@@ -25,11 +25,10 @@ $('staff').addEventListener('change', e => {
     else if (e.target === role && role.value === 'Room' && room.value === breakStaffRoom)
         room.value = rooms[0];
 });
-function addAttendance(a = ['12:00', 4, 0, 4, 0, 0, 6, 0, 10], base = false) { let tr = document.createElement('tr'); tr.dataset.base = base ? '1' : '0'; tr.innerHTML = `<td>${base ? 'Daily bookings' : `<input type=time value="${esc(a[0])}"><select aria-label="Snapshot type"><option value="forecast">Forecast</option><option value="actual">Actual</option></select>`}</td>` + rooms.map((r, i) => `<td><input type=number min=0 value="${esc(a[1 + i * 2])}"> / <input type=number min=0 value="${esc(a[2 + i * 2])}"></td>`).join('') + `<td>${base ? '' : `<button onclick="this.closest('tr').remove()">×</button>`}</td>`; tr.querySelectorAll('input[type=number]').forEach((x, i) => x.setAttribute('aria-label', rooms[Math.floor(i / 2)] + (i % 2 ? ' age 3+' : ' under 3'))); tr.querySelector('input[type=time]')?.setAttribute('aria-label', 'Snapshot time'); $('attendance').append(tr); }
-[["Educator 1", "Toddlers", "06:30", "14:30", "Room", "14:30", "Both", 120], ["Educator 2", "Nursery", "07:00", "15:00", "Room", "14:30", "Both", 0], ["Educator 3", "Nursery", "08:00", "16:00", "Room", "14:30", "Both", 0], ["Educator 4", "Toddlers", "08:00", "16:00", "Room", "14:30", "Both", 0], ["Educator 5", "Kinder", "08:15", "16:15", "Room", "14:30", "Both", 0], ["Educator 6", "Kinder", "08:30", "16:30", "Room", "14:30", "Both", 0], ["Educator 7", "Kinder", "09:00", "17:00", "Room", "14:30", "Both", 0], ["Educator 8", "Toddlers", "09:30", "17:30", "Floater", "14:30", "Both", 0], ["Educator 9", "Pre-Kinder", "10:00", "18:30", "Room", "14:30", "Both", 0], ["Educator 10", "Nursery", "10:00", "18:30", "Floater", "15:00", "Both", 0]].forEach(addStaff);
-addAttendance(['00:00', 9, 0, 8, 0, 0, 10, 0, 22], true);
+function addAttendance(a = ['12:00', '', '', '', '', '', '', '', ''], base = false) { let tr = document.createElement('tr'); tr.dataset.base = base ? '1' : '0'; tr.innerHTML = `<td>${base ? 'Daily bookings' : `<input type=time value="${esc(a[0])}"><select aria-label="Snapshot type"><option value="forecast">Forecast</option><option value="actual">Actual</option></select>`}</td>` + rooms.map((r, i) => `<td><input type=number min=0 value="${esc(a[1 + i * 2])}"> / <input type=number min=0 value="${esc(a[2 + i * 2])}"></td>`).join('') + `<td>${base ? '' : `<button onclick="this.closest('tr').remove()">×</button>`}</td>`; tr.querySelectorAll('input[type=number]').forEach((x, i) => x.setAttribute('aria-label', rooms[Math.floor(i / 2)] + (i % 2 ? ' age 3+' : ' under 3'))); tr.querySelector('input[type=time]')?.setAttribute('aria-label', 'Snapshot time'); $('attendance').append(tr); }
+addAttendance(['00:00', ...Array(8).fill('')], true);
 function generate() {
-    let blank = [...document.querySelectorAll(".settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number],#capacities input[type=number]")].find(x => x.value.trim() === "");
+    let blank = [...document.querySelectorAll(".settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number]")].find(x => x.value.trim() === "");
     if (blank)
         throw Error("Complete all numeric fields; zero must be entered explicitly.");
     let recordedActivities = window.RatioFlowWorkspace?.completedActivities?.() || [];
@@ -397,6 +396,13 @@ function generate() {
 function refreshSchedule() {
     $('results').classList.remove('stale');
     $('results').replaceChildren();
+    if (hasIncompletePlannerInput()) {
+        latestReviewModel = null;
+        $('results').textContent = 'Enter daily bookings and educator shifts to generate the schedule.';
+        $('refreshStatus').textContent = 'Waiting for complete planning information.';
+        updateWorkflowProgress();
+        return;
+    }
     $('refreshStatus').textContent = 'Generating schedule…';
     try {
         generate();
@@ -537,9 +543,12 @@ let autoUpdateTimer = null;
 const workflowStorageKey = 'ratioflow-guided-workflow';
 function updateBookingSummary() {
     let booking = [...$('attendance').rows].find(row => row.dataset.base === '1');
-    let counts = booking ? [...booking.querySelectorAll('input[type=number]')].map(input => Number(input.value)) : [];
-    if (counts.length !== 8 || counts.some(value => !Number.isInteger(value) || value < 0))
+    let counts = booking ? [...booking.querySelectorAll('input[type=number]')].map(input => input.value.trim() ? Number(input.value) : null) : [];
+    if (counts.length !== 8 || counts.some(value => !Number.isInteger(value) || value < 0)) {
+        $('bookingSummary').textContent = 'Enter bookings to calculate staffing requirements.';
+        window.dispatchEvent(new CustomEvent('ratioflow:bookings-updated'));
         return;
+    }
     let children = counts.reduce((total, value) => total + value, 0);
     let need = rooms.reduce((total, _, i) => total + mixedNeed(counts[i * 2], counts[i * 2 + 1], +$('ratioU').value, +$('ratioO').value), 0);
     $('bookingSummary').innerHTML = `<strong>${children} expected children</strong><span>Across ${rooms.length} rooms · ${need} educators indicated by configured room ratios</span>`;
@@ -571,11 +580,13 @@ function updateWorkflowProgress() {
         button.setAttribute('aria-current', step === currentStep ? 'step' : 'false');
         status.textContent = complete ? 'Complete' : step === currentStep ? 'In progress' : 'Waiting';
         let detail = button.querySelector('small');
-        if (step === 1 && bookings.length === 8) {
+        if (step === 1 && bookings.length === 8 && bookings.every(value => Number.isInteger(value) && value >= 0)) {
             let children = bookings.reduce((total, value) => total + (Number.isInteger(value) ? value : 0), 0);
             if (detail)
                 detail.textContent = `${children} expected children · ${rooms.length} rooms`;
         }
+        else if (step === 1 && detail)
+            detail.textContent = 'Enter the day’s bookings';
         else if (step === 2) {
             let snapshot = window.RatioFlowWorkspace?.latestAttendance();
             if (snapshot && detail) {
@@ -623,8 +634,8 @@ function autoSaveAndUpdate() {
             localStorage.setItem(draftKey, JSON.stringify(pack));
             localStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
             $('saveStatus').textContent = 'Incomplete draft saved on this device';
-            $('refreshStatus').textContent = 'Fill the remaining fields to update the schedule.';
             updateWorkflowProgress();
+            refreshSchedule();
             return;
         }
         let serialized = JSON.stringify(pack), previous = localStorage.getItem(key);
@@ -683,7 +694,7 @@ function refreshSavedEducatorOptions() {
     select.innerHTML = profiles.length ? `<option value="">Choose an educator</option>${profiles.map(profile => `<option value="${esc(profile.id)}">${esc(profile.name)} · ${esc(profile.room)} · ${esc(profile.start)}–${esc(profile.end)}</option>`).join('')}` : '<option value="">Create profiles in Educators first</option>';
     $('addSavedEducator').disabled = profiles.length === 0;
 }
-const caps = [8, 16, 11, 33];
+const caps = ['', '', '', ''];
 $('capacities').innerHTML = rooms.map((r, i) => `<label style="display:inline-block;margin:6px">${r} capacity <input id="cap${i}" type="number" min="0" value="${caps[i]}"></label>`).join('');
 function snapshotRows() { return [...$('attendance').rows]; }
 function updateSnapshots() { let sel = $('balanceSnapshot'), old = sel.value; sel.innerHTML = snapshotRows().map((r, i) => `<option value="${i}">${i === 0 ? 'Daily bookings' : esc(r.querySelector('input').value)}</option>`).join(''); if ([...sel.options].some(o => o.value === old))
@@ -706,7 +717,7 @@ function opportunities(n, cap) { let out = []; for (let i = 0; i < 3; i++) {
             out.push({ i, j, age, m, before, after });
     }
 } return out; }
-function scanBalance() { updateSnapshots(); let row = snapshotRows()[+$('balanceSnapshot').value]; let fields = [...row.querySelectorAll('input[type=number]')], n = fields.map(x => Number(x.value)), cap = rooms.map((_, i) => Number($('cap' + i).value)); let dest = $('balanceResults'); dest.replaceChildren(); if ([...n, ...cap].some(x => !Number.isInteger(x) || x < 0)) {
+function scanBalance() { updateSnapshots(); let row = snapshotRows()[+$('balanceSnapshot').value]; let fields = [...row.querySelectorAll('input[type=number]')], n = fields.map(x => Number(x.value)), capacityFields = rooms.map((_, i) => $('cap' + i)), cap = capacityFields.map(x => Number(x.value)); let dest = $('balanceResults'); dest.replaceChildren(); if (fields.some(x => !x.value.trim()) || capacityFields.some(x => !x.value.trim()) || [...n, ...cap].some(x => !Number.isInteger(x) || x < 0)) {
     dest.textContent = 'Enter valid whole-number attendance and capacities.';
     return;
 } let total = rooms.reduce((a, _, i) => a + roomNeed(n, i), 0); let summary = document.createElement('p'); summary.textContent = 'Current separate-room numerical minimum: ' + total + ' educators. ' + rooms.filter((_, i) => n[2 * i] + n[2 * i + 1] > cap[i]).map(r => r + ' exceeds entered capacity.').join(' '); dest.append(summary); let options = opportunities(n, cap); if (!options.length) {
@@ -738,7 +749,7 @@ $('inputs').addEventListener('input', () => { $('balanceResults').replaceChildre
 new MutationObserver(() => { updateSnapshots(); $('balanceResults').replaceChildren(); }).observe($('attendance'), { childList: true });
 updateSnapshots();
 function hasIncompletePlannerInput() {
-    if ([...document.querySelectorAll('.settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number],#capacities input[type=number]')]
+    if ([...document.querySelectorAll('.settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number]')]
         .some(input => !input.value.trim()))
         return true;
     if ([...$('staff').rows].some(row => {
@@ -765,7 +776,7 @@ function collectLocalPack() {
 function validatePlannerBackup(pack, allowIncomplete = false) {
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const validTime = value => typeof value === 'string' && (allowIncomplete ? value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value) : /^([01]\d|2[0-3]):[0-5]\d$/.test(value));
-    const validCounts = values => values.every(value => typeof value === 'string' && (allowIncomplete ? /^\d*$/.test(value) : /^\d+$/.test(value)));
+    const validCounts = (values, allowBlank = false) => values.every(value => typeof value === 'string' && (allowBlank || allowIncomplete ? /^\d*$/.test(value) : /^\d+$/.test(value)));
     if (!record(pack) || !Array.isArray(pack.settings) || !Array.isArray(pack.staff) || !Array.isArray(pack.att))
         throw Error('Invalid planner backup structure.');
     if (pack.schemaVersion !== undefined && (!Number.isInteger(pack.schemaVersion) || pack.schemaVersion < 1))
@@ -783,7 +794,7 @@ function validatePlannerBackup(pack, allowIncomplete = false) {
         throw Error('Planner backup contains invalid settings.');
     if (!pack.staff.every(row => Array.isArray(row) && row.length >= 8 && row.every(value => ['string', 'boolean'].includes(typeof value))))
         throw Error('Planner backup contains an invalid educator row.');
-    if (!pack.att.length || !pack.att.every(row => record(row) && typeof row.base === 'boolean' && Array.isArray(row.v) && (row.base ? row.v.length === 8 && validCounts(row.v) : row.v.length === 9 && validTime(row.v[0]) && validCounts(row.v.slice(1)) && ['forecast', 'actual'].includes(row.kind))))
+    if (!pack.att.length || !pack.att.every(row => record(row) && typeof row.base === 'boolean' && Array.isArray(row.v) && (row.base ? row.v.length === 8 && validCounts(row.v, true) : row.v.length === 9 && validTime(row.v[0]) && validCounts(row.v.slice(1)) && ['forecast', 'actual'].includes(row.kind))))
         throw Error('Planner backup contains invalid attendance rows.');
     if (!pack.att.some(row => row.base))
         throw Error('Planner backup is missing daily bookings.');
@@ -951,7 +962,7 @@ window.RatioFlowPlanner = {
     validateBackup: validatePlannerBackup,
     getBookings() {
         let row = [...$('attendance').rows].find(item => item.dataset.base === '1');
-        return row ? [...row.querySelectorAll('input[type=number]')].map(input => Number(input.value)) : [];
+        return row ? [...row.querySelectorAll('input[type=number]')].map(input => input.value.trim() ? Number(input.value) : null) : [];
     },
     getStaffCount() {
         return [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Educator absent"]')?.checked).length;
@@ -1019,14 +1030,20 @@ function mixedNeed(u, o, ru = 4, ro = 11) { let a = Math.ceil(u / ru); return a 
 function readCombos() { return [...$('combos').children].map((r, i) => { let [a, b] = [...r.querySelectorAll('select')].map(x => +x.value), [s, e] = [...r.querySelectorAll('input')].map(x => mins(x.value)); if (a === b || !Number.isFinite(s) || !Number.isFinite(e) || s % 5 || e % 5 || e <= s)
     throw Error('Room combination ' + (i + 1) + ': choose different rooms and valid five-minute times.'); return { a, b, s, e }; }); }
 function addCombination(v = { a: 0, b: 1, s: 390, e: 480 }) { let r = document.createElement('div'); r.className = 'grid'; r.style.margin = '12px 0'; let options = rooms.map((n, i) => `<option value="${i}">${n}</option>`).join(''); r.innerHTML = `<label>Room A<select>${options}</select></label><label>Room B<select>${options}</select></label><label>From<input type="time" value="${fmt(v.s)}"></label><label>Until<input type="time" value="${fmt(v.e)}"></label><button type="button">Remove</button>`; let sel = r.querySelectorAll('select'); sel[0].value = v.a; sel[1].value = v.b; r.querySelector('button').onclick = () => { r.remove(); markDirty(); }; r.onchange = markDirty; $('combos').append(r); markDirty(); }
-function updateMix() { let [u, o, e] = ['mixU', 'mixO', 'mixE'].map(k => +$(k).value); if ([u, o, e].some(n => !Number.isInteger(n) || n < 0)) {
+function updateMix() { let fields = ['mixU', 'mixO', 'mixE'].map(k => $(k)), [u, o, e] = fields.map(x => Number(x.value)); if (fields.some(x => !x.value.trim())) {
+    $('mixResult').textContent = 'Enter child and educator counts to calculate.';
+    return;
+} if ([u, o, e].some(n => !Number.isInteger(n) || n < 0)) {
     $('mixResult').textContent = 'Enter nonnegative whole numbers.';
     return;
 } let ru = +$('ratioU').value, ro = +$('ratioO').value; if (![ru, ro].every(n => Number.isInteger(n) && n > 0))
     return; let n = mixedNeed(u, o, ru, ro); $('mixResult').innerHTML = `<div class="grid"><div><p>Mixed minimum</p><div class="metric">${n}</div></div><div><p>Separate age groups</p><div class="metric">${Math.ceil(u / ru) + Math.ceil(o / ro)}</div></div><div><p>${e >= n ? 'Potential numerical surplus' : 'Numerical shortfall'}</p><div class="metric">${Math.abs(e - n)}</div></div></div><p>Same physical group only. Using configured ratios 1:${ru} and 1:${ro}. Not approval to release staff.</p>`; }
 $('addCombo').onclick = () => addCombination();
 ['mixU', 'mixO', 'mixE', 'ratioU', 'ratioO'].forEach(k => $(k).addEventListener('input', updateMix));
-$('mixBookings').onclick = () => { let n = [...$('attendance').rows[0].querySelectorAll('input[type=number]')].map(x => +x.value); let i = +$('mixRoom').value; $('mixU').value = n[2 * i]; $('mixO').value = n[2 * i + 1]; updateMix(); };
+$('mixBookings').onclick = () => { let n = [...$('attendance').rows[0].querySelectorAll('input[type=number]')].map(x => x.value.trim() ? Number(x.value) : null); let i = +$('mixRoom').value; if (n.slice(2 * i, 2 * i + 2).some(value => value === null)) {
+    $('mixResult').textContent = 'Enter this room’s bookings first.';
+    return;
+} $('mixU').value = n[2 * i]; $('mixO').value = n[2 * i + 1]; updateMix(); };
 updateMix();
 updateBookingSummary();
 updateWorkflowProgress();
