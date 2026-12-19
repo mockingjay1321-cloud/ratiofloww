@@ -1,4 +1,5 @@
 const rooms = ['Nursery', 'Toddlers', 'Pre-Kinder', 'Kinder'];
+const breakStaffRoom = 'Break staff';
 const patternDefaults = [['06:30', 10], ['07:30', 30], ['08:30', 65], ['09:30', 100], ['14:30', 90], ['15:30', 75], ['16:30', 45], ['17:30', 20], ['18:00', 10]];
 let plannerStorageUnreadable = false, loadedPlannerPack = null, latestReviewModel = null, previewCandidate = null;
 const $ = id => document.getElementById(id);
@@ -6,13 +7,24 @@ const mins = s => { let a = s.split(':').map(Number); return a[0] * 60 + a[1]; }
 const fmt = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const opts = (a, v) => a.map(x => `<option ${x === v ? 'selected' : ''}>${x}</option>`).join('');
-function addStaff(a = ['New educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', 'Both', 0]) { let tr = document.createElement('tr'); tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts(rooms, a[1])}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater', 'Management relief'], a[4])}</select></td><td><input type=time value="${esc(a[5])}"></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[6])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[7])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type="time" aria-label="Morning break start"></td><td><input type="checkbox" aria-label="Morning break completed"></td><td><input type="checkbox" aria-label="Educator absent"></td><td><button type="button" aria-label="Remove educator">Remove</button></td>`; ['Educator name', 'Room / return room', 'Start', 'Finish', 'Role', 'Return to room', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Absent today', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector("input,select,button")?.setAttribute("aria-label", label); }); $('staff').append(tr); updateStaffCount(); return tr; }
+function addStaff(a = ['New educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', 'Both', 0]) { let room = a[1] === breakStaffRoom ? breakStaffRoom : a[1]; let role = room === breakStaffRoom ? 'Floater' : a[4]; let tr = document.createElement('tr'); tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts([...rooms, breakStaffRoom], room)}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater', 'Management relief'], role)}</select></td><td><input type=time value="${esc(a[5])}"></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[6])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[7])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type=time aria-label="Morning break start"></td><td><input type=checkbox aria-label="Morning break completed"></td><td><input type=checkbox aria-label="Educator absent"></td><td><button type=button aria-label="Remove educator">Remove</button></td>`; ['Educator name', 'Room / return room', 'Start', 'Finish', 'Role', 'Return to room', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Absent today', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector("input,select,button")?.setAttribute("aria-label", label); }); $('staff').append(tr); updateStaffCount(); return tr; }
 function updateStaffCount() { $('staffCount').textContent = $('staff').rows.length + ' educators'; }
 $('addEducator').addEventListener('click', () => { const tr = addStaff(); tr.scrollIntoView({ block: 'nearest' }); const field = tr.querySelector('input'); field.focus(); field.select(); });
 $('staff').addEventListener('click', e => { if (e.target.closest('button')) {
     e.target.closest('tr')?.remove();
     updateStaffCount();
 } });
+$('staff').addEventListener('change', e => {
+    let row = e.target.closest('tr');
+    if (!row)
+        return;
+    let room = row.querySelector('select');
+    let role = row.querySelectorAll('select')[1];
+    if (e.target === room && room.value === breakStaffRoom)
+        role.value = 'Floater';
+    else if (e.target === role && role.value === 'Room' && room.value === breakStaffRoom)
+        room.value = rooms[0];
+});
 function addAttendance(a = ['12:00', 4, 0, 4, 0, 0, 6, 0, 10], base = false) { let tr = document.createElement('tr'); tr.dataset.base = base ? '1' : '0'; tr.innerHTML = `<td>${base ? 'Daily bookings' : `<input type=time value="${esc(a[0])}"><select aria-label="Snapshot type"><option value="forecast">Forecast</option><option value="actual">Actual</option></select>`}</td>` + rooms.map((r, i) => `<td><input type=number min=0 value="${esc(a[1 + i * 2])}"> / <input type=number min=0 value="${esc(a[2 + i * 2])}"></td>`).join('') + `<td>${base ? '' : `<button onclick="this.closest('tr').remove()">×</button>`}</td>`; tr.querySelectorAll('input[type=number]').forEach((x, i) => x.setAttribute('aria-label', rooms[Math.floor(i / 2)] + (i % 2 ? ' age 3+' : ' under 3'))); tr.querySelector('input[type=time]')?.setAttribute('aria-label', 'Snapshot time'); $('attendance').append(tr); }
 [["Educator 1", "Toddlers", "06:30", "14:30", "Room", "14:30", "Both", 120], ["Educator 2", "Nursery", "07:00", "15:00", "Room", "14:30", "Both", 0], ["Educator 3", "Nursery", "08:00", "16:00", "Room", "14:30", "Both", 0], ["Educator 4", "Toddlers", "08:00", "16:00", "Room", "14:30", "Both", 0], ["Educator 5", "Kinder", "08:15", "16:15", "Room", "14:30", "Both", 0], ["Educator 6", "Kinder", "08:30", "16:30", "Room", "14:30", "Both", 0], ["Educator 7", "Kinder", "09:00", "17:00", "Room", "14:30", "Both", 0], ["Educator 8", "Toddlers", "09:30", "17:30", "Floater", "14:30", "Both", 0], ["Educator 9", "Pre-Kinder", "10:00", "18:30", "Room", "14:30", "Both", 0], ["Educator 10", "Nursery", "10:00", "18:30", "Floater", "15:00", "Both", 0]].forEach(addStaff);
 addAttendance(['00:00', 9, 0, 8, 0, 0, 10, 0, 22], true);
@@ -46,8 +58,8 @@ function generate() {
         let paidActivity = aggregateActivities(a[0], 'Paid break');
         let lunchActivity = aggregateActivities(a[0], 'Lunch');
         return {
-            id: i, name: a[0], room: rooms.indexOf(a[1]), s: mins(a[2]), e: mins(a[3]),
-            float: a[4] === 'Floater' || a[4] === 'Management relief', relief: a[4] === 'Management relief',
+            id: i, name: a[0], room: Math.max(0, rooms.indexOf(a[1])), s: mins(a[2]), e: mins(a[3]),
+            float: a[1] === breakStaffRoom || a[4] === 'Floater' || a[4] === 'Management relief', relief: a[4] === 'Management relief',
             ret: mins(a[5]), breaks: a[6], due: +a[7], self: checks[0].checked, selfTime: mins(a[9]),
             completed: checks[1].checked || Boolean(completed.some(activity => activity.type === 'Paid break')),
             paidCompleted: paidActivity.duration > 0,
@@ -653,7 +665,7 @@ $('actualAdd').onclick = () => { let now = new Date(), t = fmt(now.getHours() * 
 $('addAttendance').onclick = () => { addAttendance(); $('attendance').lastElementChild.querySelector('input[type=time]')?.focus(); };
 function addProfileToToday(profile) {
     let breakStaff = profile.room === 'Break staff';
-    let row = addStaff([profile.name, breakStaff ? rooms[0] : profile.room, profile.start, profile.end, breakStaff ? 'Floater' : 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
+    let row = addStaff([profile.name, breakStaff ? breakStaffRoom : profile.room, profile.start, profile.end, breakStaff ? 'Floater' : 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
     markDirty();
     return row;
 }
