@@ -1,1 +1,170 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RatioFlow | Daily planner</title><link rel="stylesheet" href="styles.css"><header><b>ratioflow.</b><span>OPERATIONS WORKSPACE · V9.0</span></header><main><section class="rf-top"><div class="eyebrow">CENTRE OPERATIONS</div><h1>Every centre deserves a smoother day.</h1><div class="rf-date"><label>Working date <input type="date" id="rfDate"></label><small id="rfStatus">Local workspace</small></div><nav class="rf-nav"><button data-page="Overview">Overview</button><button data-page="Planner">Planner</button><button data-page="Roster">Roster</button><button data-page="Educators">Educators</button><button data-page="Activities">Activities</button><button data-page="Insights">Insights</button><button data-page="Settings">Settings</button></nav></section><div id="rfContent"></div><div id="legacyPlanner"><section class="hero"><div class="eyebrow">YOUR DAILY WORKSPACE</div><h1>Plan your day.</h1><p>Create daily break lists, allocate programming time and plan room coverage.</p></section><nav class="jump" aria-label="Planner sections"><a href="#mixedCard">Mixed ratios</a><a href="#rulesCard">Rules</a><a href="#staffCard">Educators</a><a href="#attendanceCard">Attendance</a><a href="#balanceCard">Room balancing</a><a href="#results">Results</a></nav><div class="card" id="mixedCard"><h2>Mixed-age ratios</h2><p>Victorian centre-based care, birth to preschool age. Room-based staffing is enforced. Older children may fill unused younger-age places only within the same physical group. Whole-service figures are informational only. Other jurisdictions require separate age bands and are not supported by this planner.</p><div class="grid"><label>Under 3<input id="mixU" type="number" min="0" step="1" value="10"></label><label>3 to preschool age<input id="mixO" type="number" min="0" step="1" value="28"></label><label>Educators directly working with children<input id="mixE" type="number" min="0" step="1" value="5"></label></div><div id="mixResult" aria-live="polite"></div><label>Physical room<select id="mixRoom"><option value="0">Nursery</option><option value="1">Toddlers</option><option value="2">Pre-Kinder</option><option value="3">Kinder</option></select></label><button type="button" id="mixBookings">Use selected room bookings</button><h3>Timed room combinations</h3><p>Adding a combination confirms the rooms will physically operate together, with manager approval, suitable capacity and supervision. Never combine rooms solely to borrow ratio capacity. Educators and children in these rooms are pooled during the specified interval. Remove combinations if arrangements change.</p><div id="combos"></div><button type="button" id="addCombo">+ Add room combination</button><p id="comboStatus"></p></div><div class="card intro"><h2>Getting started</h2><p>Review your scheduling rules, add educators and enter child attendance. Check room balancing opportunities, then select Generate / refresh schedule. Review all warnings before using the lists.</p></div><div id="inputs"><div class="card settings" id="rulesCard"><h2 class="section-title"><span class="step">01</span> Scheduling rules</h2><p>Set your break start time, preferred lunch times and working-time limits. Check these settings against your applicable employment agreement.</p><label>Centre profile name<input id="profileName" value=""></label><label>Scheduling style<select id="style"><option>Natural flow</option><option>Efficiency</option><option>Custom</option></select></label><label>Preferred earliest lunch<input id="earliest" type="time" value="11:30"></label><label>Paid break minutes<input id="paid" type="number" min="5" step="5" value="20"></label><label>Lunch minutes<input id="meal" type="number" min="5" step="5" value="30"></label><label>Under-three ratio denominator<input id="ratioU" type="number" min="1" value="4"></label><label>Three-plus ratio denominator<input id="ratioO" type="number" min="1" value="11"></label><label><input id="order20" type="checkbox" checked> Prioritise paid breaks first</label><label><input id="stagger" type="checkbox" checked> Stagger floater breaks</label><label>Break window begins<input id="begin" type="time" value="10:00"></label><label>First break delay (min)<input id="delay" type="number" value="60" min="0" step="5"></label><label>Minimum between breaks (min)<input id="gap" type="number" value="60" min="0" step="5"></label><label>Preferred early lunch<input id="earlyLunch" type="time" value="11:30"></label><label>Preferred late lunch<input id="lateLunch" type="time" value="14:00"></label><label>Target list finish<input id="targetEnd" type="time" value="14:30"></label><label>Max continuous work<input id="maxwork" type="number" value="240" min="30" step="5"></label><label>Time after lunch (min)<input id="tail" type="number" value="120" min="0" step="5"></label></div><div class="card" id="staffCard"><h2 class="section-title"><span class="step">02</span> Educator shifts</h2><p class="hint">On mobile, each educator has their own editable card.</p><p>Add educators working directly with children and select their room, shift and required breaks. For floaters, enter their return time and destination room. Enter outstanding programming in minutes. Tick Self-covered 20 and enter its time if arranged; tick Completed only after it occurs.</p><table><thead><tr><th>Name</th><th>Room / return room</th><th>Start</th><th>Finish</th><th>Role</th><th>Return to room</th><th>Breaks</th><th>Programming due</th><th>Self-covered 20</th><th>Morning break start</th><th>Completed?</th><th></th></tr></thead><tbody id="staff"></tbody></table><button type="button" id="addEducator" class="primary">+ Add educator</button> <span id="staffCount" aria-live="polite"></span></div><div class="card" id="attendanceCard"><h2 class="section-title"><span class="step">03</span> Child attendance</h2><p class="hint">Swipe the table sideways to see all rooms.</p><p>Enter daily bookings by age group for each room. Add optional timed adjustments for expected arrivals and departures. Check actual attendance before releasing educators. Numerical ratios are configurable in Scheduling rules; verify for your jurisdiction.</p><label>Attendance mode<select id="attMode"><option value="book">Bookings (conservative)</option><option value="forecast">Forecast (editable pattern)</option><option value="actual">Actual snapshot + future forecast</option></select></label><div id="forecastFields" style="margin:12px 0"><p>Forecast percentages apply to each age group, rounded up. Edit to match your centre; timed adjustments override the pattern from their effective time. Actual snapshots are confirmed only at their recorded time.</p><div id="pattern"></div><button type="button" id="actualAdd">Record actual attendance</button></div><table><thead><tr><th>Effective time</th><th>Nursery under 3 / 3+</th><th>Toddlers under 3 / 3+</th><th>Pre-Kinder under 3 / 3+</th><th>Kinder under 3 / 3+</th><th></th></tr></thead><tbody id="attendance"></tbody></table><button onclick="addAttendance()">+ Attendance adjustment</button></div><div class="card" id="balanceCard"><h2 class="section-title"><span class="step">04</span> Smart room balancing</h2><p>Set room capacities and select an attendance snapshot, then choose Find opportunities. Review any suggested transitions for child suitability, capacity, supervision and qualifications before applying.</p><div id="capacities"></div><label>Attendance snapshot <select id="balanceSnapshot"></select></label> <button type="button" id="scanBalance">Find opportunities</button><div id="balanceResults" aria-live="polite"></div></div></div><div id="actions"><button id="saveLocal" type="button">Save on this device</button> <button id="clearLocal" type="button">Remove saved copy</button> <span id="saveStatus"></span><br><button class="primary" id="regenerate" type="button">Generate / refresh schedule</button> <button onclick="window.print()">Print schedule</button></div><p id="refreshStatus" role="status"></p><div id="results" aria-live="polite"></div></div></main><script src="planner.js"></script><script src="operations.js"></script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>RatioFlow | Today</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header><b>ratioflow.</b><span>DAILY OPERATIONS</span></header>
+  <main>
+    <section class="rf-top">
+      <div class="rf-date">
+        <div><div class="eyebrow">CENTRE OPERATIONS</div><h1>Today</h1></div>
+        <label>Working date <input type="date" id="rfDate"></label>
+        <small id="rfStatus" role="status" aria-live="polite">Local workspace</small>
+        <small id="saveStatus" role="status" aria-live="polite"></small>
+      </div>
+      <nav class="rf-nav" aria-label="Main navigation">
+        <button data-page="Today" aria-current="page">Today</button>
+        <button data-page="Roster">Roster</button>
+        <button data-page="Educators">Educators</button>
+        <button data-page="Insights">Insights</button>
+        <button data-page="Settings">Settings</button>
+      </nav>
+    </section>
+
+    <section id="todayWorkflow" aria-label="Today's planning workflow">
+      <nav class="workflow-progress" aria-label="Today workflow steps">
+        <button type="button" data-workflow-step="1"><span class="workflow-number">1</span><span><strong>Expected bookings</strong><small>Enter the day’s bookings</small></span><b data-step-status="1">In progress</b></button>
+        <button type="button" data-workflow-step="2"><span class="workflow-number">2</span><span><strong>Actual attendance</strong><small>Confirm children present</small></span><b data-step-status="2">Next</b></button>
+        <button type="button" data-workflow-step="3"><span class="workflow-number">3</span><span><strong>Educators and shifts</strong><small>Set today’s team</small></span><b data-step-status="3">Next</b></button>
+        <button type="button" data-workflow-step="4"><span class="workflow-number">4</span><span><strong>Breaks and programming</strong><small>Review the live schedule</small></span><b data-step-status="4">Next</b></button>
+        <button type="button" data-workflow-step="5"><span class="workflow-number">5</span><span><strong>Daily management</strong><small>Record and resolve today</small></span><b data-step-status="5">Next</b></button>
+      </nav>
+
+      <div id="legacyPlanner">
+      <div id="inputs">
+        <section class="workflow-panel" id="workflowBookings" data-workflow-panel="1">
+          <div class="workflow-panel-heading"><span>STEP 1</span><h2>Expected bookings</h2><p>Enter expected children by room and age group. Figures update the coverage plan automatically.</p></div>
+          <div id="attendanceCard" class="card">
+            <label>Attendance planning mode
+              <select id="attMode">
+                <option value="book">Bookings (conservative)</option>
+                <option value="forecast">Forecast (editable pattern)</option>
+                <option value="actual">Actual snapshot + future forecast</option>
+              </select>
+            </label>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>Bookings / time</th><th>Nursery · under 3 / 3+</th><th>Toddlers · under 3 / 3+</th><th>Pre-Kinder · under 3 / 3+</th><th>Kinder · under 3 / 3+</th><th></th></tr></thead>
+                <tbody id="attendance"></tbody>
+              </table>
+            </div>
+            <button type="button" id="addAttendance">+ Add timed adjustment</button>
+            <details class="workflow-secondary" id="forecastFields">
+              <summary>Forecast and actual snapshots</summary>
+              <p>Forecast percentages apply by age group. Actual snapshots are only confirmed at their recorded time; a missing count is never assumed to be zero.</p>
+              <div id="pattern"></div>
+              <button type="button" id="actualAdd">Record actual attendance snapshot</button>
+            </details>
+          </div>
+          <div class="workflow-summary" id="bookingSummary" aria-live="polite"></div>
+        </section>
+
+        <section class="workflow-panel" id="workflowAttendance" data-workflow-panel="2">
+          <div class="workflow-panel-heading"><span>STEP 2</span><h2>Actual attendance</h2><p>Confirm who is physically present. Updates recalculate the schedule from this time forward.</p></div>
+          <div id="rfContent"></div>
+        </section>
+
+        <section class="workflow-panel" id="workflowEducators" data-workflow-panel="3">
+          <div class="workflow-panel-heading"><span>STEP 3</span><h2>Educators and shifts</h2><p>Adjust rooms and shift times for today. Draft changes save automatically.</p></div>
+          <div class="card" id="staffCard">
+            <div class="profile-roster-picker">
+              <label for="savedEducatorSelect">Add a saved educator to today’s team</label>
+              <select id="savedEducatorSelect"><option value="">Create profiles in Educators first</option></select>
+              <button type="button" id="addSavedEducator" disabled>Add to today</button>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>Educator</th><th>Room / destination</th><th>Start</th><th>Finish</th><th>Role</th><th>Return to room</th><th>Breaks</th><th>Programming min</th><th>Self-covered 20</th><th>Morning break start</th><th>Completed?</th><th>Absent</th><th></th></tr></thead>
+                <tbody id="staff"></tbody>
+              </table>
+            </div>
+            <div class="workflow-actions"><button type="button" id="addEducator" class="primary">+ Add educator</button><span id="staffCount" aria-live="polite"></span></div>
+            <details class="workflow-secondary">
+              <summary>Room combinations and staffing rules</summary>
+              <div id="mixedCard">
+                <h3>Mixed-age room calculations</h3>
+                <p>Mixed-age calculations apply only within a physically combined group. Whole-service figures do not authorise room coverage.</p>
+                <div class="grid"><label>Under 3<input id="mixU" type="number" min="0" step="1" value="10"></label><label>3 to preschool age<input id="mixO" type="number" min="0" step="1" value="28"></label><label>Educators directly working with children<input id="mixE" type="number" min="0" step="1" value="5"></label></div>
+                <div id="mixResult" aria-live="polite"></div>
+                <label>Physical room<select id="mixRoom"><option value="0">Nursery</option><option value="1">Toddlers</option><option value="2">Pre-Kinder</option><option value="3">Kinder</option></select></label>
+                <button type="button" id="mixBookings">Use selected room bookings</button>
+                <h3>Timed physical room combinations</h3>
+                <p>Only combine rooms when they physically operate together and management has confirmed capacity and supervision.</p>
+                <div id="combos"></div><button type="button" id="addCombo">+ Add room combination</button><p id="comboStatus"></p>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <section class="workflow-panel" id="workflowSchedule" data-workflow-panel="4">
+          <div class="workflow-panel-heading"><span>STEP 4</span><h2>Breaks and programming</h2><p>The schedule recalculates as bookings, attendance, or shifts change. Review issues before using the lists.</p></div>
+          <div id="actions" class="workflow-actions">
+            <span id="autosaveUndo" class="autosave-undo">Changes save automatically on this device.</span>
+            <label>Schedule mode
+              <select id="scheduleMode" class="settings">
+                <option value="planning">Planning</option>
+                <option value="live">Live</option>
+              </select>
+            </label>
+            <button type="button" id="undoLastChange" hidden>Undo last saved change</button>
+            <button id="saveLocal" type="button" hidden>Save on this device</button>
+            <button id="clearLocal" type="button" hidden>Remove saved copy</button>
+            <button class="primary" id="regenerate" type="button">Recalculate schedule</button>
+            <button type="button" onclick="window.print()">Print schedule</button>
+          </div>
+          <p id="refreshStatus" role="status" aria-live="polite"></p>
+          <div id="results" aria-live="polite"></div>
+          <details class="workflow-secondary" id="advancedPlannerSettings">
+            <summary>Scheduling rules and preferences</summary>
+            <div id="rulesHome"></div>
+            <div class="card settings" id="rulesCard">
+              <h3>Centre-specific scheduling rules</h3>
+              <p>These are configurable centre preferences, not universal employment law. Check them against applicable agreements.</p>
+              <label>Centre profile name<input id="profileName" value=""></label>
+              <label>Scheduling style<select id="style"><option>Natural flow</option><option>Efficiency</option><option>Custom</option></select></label>
+              <label>Preferred earliest lunch<input id="earliest" type="time" value="11:30"></label>
+              <label>Paid break minutes<input id="paid" type="number" min="5" step="5" value="20"></label>
+              <label>Lunch minutes<input id="meal" type="number" min="5" step="5" value="30"></label>
+              <label>Under-three ratio denominator<input id="ratioU" type="number" min="1" value="4"></label>
+              <label>Three-plus ratio denominator<input id="ratioO" type="number" min="1" value="11"></label>
+              <label><input id="order20" type="checkbox" checked> Prioritise paid breaks first</label>
+              <label><input id="stagger" type="checkbox" checked> Stagger floater breaks</label>
+              <label>Break window begins<input id="begin" type="time" value="10:00"></label>
+              <label>First break delay (min)<input id="delay" type="number" value="60" min="0" step="5"></label>
+              <label>Minimum between breaks (min)<input id="gap" type="number" value="60" min="0" step="5"></label>
+              <label>Preferred early lunch<input id="earlyLunch" type="time" value="11:30"></label>
+              <label>Preferred late lunch<input id="lateLunch" type="time" value="14:00"></label>
+              <label>Target list finish<input id="targetEnd" type="time" value="14:30"></label>
+              <label>Max continuous work<input id="maxwork" type="number" value="240" min="30" step="5"></label>
+              <label>Time after lunch (min)<input id="tail" type="number" value="120" min="0" step="5"></label>
+            </div>
+            <div class="card" id="balanceCard">
+              <h3>Room balancing opportunities</h3>
+              <p>Suggestions require manager confirmation. Suitability, capacity, supervision and qualifications must be checked.</p>
+              <div id="capacities"></div><label>Attendance snapshot<select id="balanceSnapshot"></select></label>
+              <button type="button" id="scanBalance">Find opportunities</button><div id="balanceResults" aria-live="polite"></div>
+            </div>
+          </details>
+        </section>
+
+        <section class="workflow-panel" id="workflowManagement" data-workflow-panel="5">
+          <div class="workflow-panel-heading"><span>STEP 5</span><h2>Daily management</h2><p>Record completed activities, manage changes, and review the day as it unfolds.</p></div>
+          <div id="todayManagementContent"></div>
+        </section>
+      </div>
+      </div>
+    </section>
+
+    <section id="workspaceView" hidden>
+      <div id="workspaceContent"></div>
+      <div id="configurationContent"></div>
+    </section>
+  </main>
+  <script src="planner.js"></script>
+  <script src="operations.js"></script>
+</body>
+</html>

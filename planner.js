@@ -6,7 +6,7 @@ const mins = s => { let a = s.split(':').map(Number); return a[0] * 60 + a[1]; }
 const fmt = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const opts = (a, v) => a.map(x => `<option ${x === v ? 'selected' : ''}>${x}</option>`).join('');
-function addStaff(a = ['New educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', 'Both', 0]) { let tr = document.createElement('tr'); tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts(rooms, a[1])}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater'], a[4])}</select></td><td><input type=time value="${esc(a[5])}"></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[6])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[7])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type="time" aria-label="Morning break start"></td><td><input type="checkbox" aria-label="Morning break completed"></td><td><button type="button" aria-label="Remove educator">Remove</button></td>`; ['Educator name', 'Room / return room', 'Start', 'Finish', 'Role', 'Return to room', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector("input,select,button")?.setAttribute("aria-label", label); }); $('staff').append(tr); updateStaffCount(); return tr; }
+function addStaff(a = ['New educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', 'Both', 0]) { let tr = document.createElement('tr'); tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts(rooms, a[1])}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater', 'Management relief'], a[4])}</select></td><td><input type=time value="${esc(a[5])}"></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[6])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[7])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type="time" aria-label="Morning break start"></td><td><input type="checkbox" aria-label="Morning break completed"></td><td><input type="checkbox" aria-label="Educator absent"></td><td><button type="button" aria-label="Remove educator">Remove</button></td>`; ['Educator name', 'Room / return room', 'Start', 'Finish', 'Role', 'Return to room', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Absent today', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector("input,select,button")?.setAttribute("aria-label", label); }); $('staff').append(tr); updateStaffCount(); return tr; }
 function updateStaffCount() { $('staffCount').textContent = $('staff').rows.length + ' educators'; }
 $('addEducator').addEventListener('click', () => { const tr = addStaff(); tr.scrollIntoView({ block: 'nearest' }); const field = tr.querySelector('input'); field.focus(); field.select(); });
 $('staff').addEventListener('click', e => { if (e.target.closest('button')) {
@@ -20,7 +20,46 @@ function generate() {
     let blank = [...document.querySelectorAll(".settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number],#capacities input[type=number]")].find(x => x.value.trim() === "");
     if (blank)
         throw Error("Complete all numeric fields; zero must be entered explicitly.");
-    let staff = [...$('staff').rows].map((r, i) => { let a = [...r.querySelectorAll('input,select')].map(x => x.value); return { id: i, name: a[0], room: rooms.indexOf(a[1]), s: mins(a[2]), e: mins(a[3]), float: a[4] === 'Floater', ret: mins(a[5]), breaks: a[6], due: +a[7], self: r.querySelectorAll("input[type=checkbox]")[0].checked, selfTime: mins(a[9]), completed: r.querySelectorAll("input[type=checkbox]")[1].checked }; }).sort((a, b) => a.s - b.s || a.id - b.id);
+    let recordedActivities = window.RatioFlowWorkspace?.completedActivities?.() || [];
+    let aggregateActivities = (person, type) => {
+        let intervals = recordedActivities
+            .filter(activity => activity.person === person && activity.type === type)
+            .map(activity => ({ s: mins(activity.start), e: mins(activity.end) }))
+            .filter(interval => Number.isFinite(interval.s) && Number.isFinite(interval.e) && interval.e > interval.s)
+            .sort((a, b) => a.s - b.s);
+        let merged = [];
+        for (let interval of intervals) {
+            let last = merged.at(-1);
+            if (last && interval.s <= last.e)
+                last.e = Math.max(last.e, interval.e);
+            else
+                merged.push({ ...interval });
+        }
+        return {
+            start: merged.length ? merged[0].s : NaN,
+            duration: merged.length === 1 ? merged[0].e - merged[0].s : 0
+        };
+    };
+    let staff = [...$('staff').rows].map((r, i) => {
+        let a = [...r.querySelectorAll('input,select')].map(x => x.value), checks = r.querySelectorAll("input[type=checkbox]");
+        let completed = recordedActivities.filter(activity => activity.person === a[0]);
+        let paidActivity = aggregateActivities(a[0], 'Paid break');
+        let lunchActivity = aggregateActivities(a[0], 'Lunch');
+        return {
+            id: i, name: a[0], room: rooms.indexOf(a[1]), s: mins(a[2]), e: mins(a[3]),
+            float: a[4] === 'Floater' || a[4] === 'Management relief', relief: a[4] === 'Management relief',
+            ret: mins(a[5]), breaks: a[6], due: +a[7], self: checks[0].checked, selfTime: mins(a[9]),
+            completed: checks[1].checked || Boolean(completed.some(activity => activity.type === 'Paid break')),
+            paidCompleted: paidActivity.duration > 0,
+            paidTime: paidActivity.start,
+            paidDuration: paidActivity.duration,
+            lunchCompleted: lunchActivity.duration > 0,
+            lunchTime: lunchActivity.start,
+            lunchDuration: lunchActivity.duration,
+            absent: checks[2].checked
+        };
+    }).filter(x => !x.absent).sort((a, b) => a.s - b.s || a.id - b.id);
+    let rosteredStaff = staff.length;
     let att = [...$('attendance').rows].map(r => { let a = [...r.querySelectorAll('input')].map(x => x.value); return { t: r.dataset.base === '1' ? 0 : mins(a.shift()), n: a.map(Number), kind: r.dataset.base === '1' ? 'base' : r.querySelector('select').value }; }).sort((a, b) => a.t - b.t);
     let paid = +$('paid').value, meal = +$('meal').value, earliest = mins($('earliest').value), style = $('style').value, modeAtt = $('attMode').value;
     let pattern = patternDefaults.map((_, i) => ({ t: mins($('pt' + i).value), p: +$('pp' + i).value })).sort((a, b) => a.t - b.t);
@@ -28,6 +67,11 @@ function generate() {
         throw Error('Check break durations, ratios and forecast settings.');
     }
     let begin = mins($('begin').value), delay = +$('delay').value, gap = +$('gap').value, max = +$('maxwork').value, tail = +$('tail').value;
+    let liveMode = $('scheduleMode')?.value === 'live';
+    if (liveMode) {
+        let now = new Date();
+        begin = Math.max(begin, now.getHours() * 60 + Math.floor(now.getMinutes() / 5) * 5);
+    }
     let floats = staff.filter(x => x.float);
     let early = mins($("earlyLunch").value), late = mins($("lateLunch").value), targetEnd = mins($("targetEnd").value);
     let preferred = x => x.s <= 420 ? early : x.s >= 600 ? late : Math.min(late, early + Math.round((x.s - 420) / 15) * 15);
@@ -98,7 +142,46 @@ function generate() {
         let jobs = staff.map(x => ({ x, types: x.breaks === 'Both' ? ['Paid break', 'Lunch'] : x.breaks === '20 only' ? ['Paid break'] : x.breaks === '30 only' ? ['Lunch'] : [], done: [] }));
         for (let j of jobs) {
             let x = j.x;
-            if (!x.self && !x.completed)
+            if (x.paidCompleted) {
+                if (x.paidDuration === paid) {
+                    let z = { who: x.id, cover: null, room: x.room, s: x.paidTime, e: x.paidTime + paid, type: 'Paid break', self: true, completed: true };
+                    if (!Number.isFinite(x.paidTime) || z.e > x.e || z.s < x.s) {
+                        missing.push(x.name + ' — completed paid break: time is outside the shift');
+                    }
+                    else {
+                        if (!safe(z, ev))
+                            missing.push(x.name + ' — completed paid break: coverage conflict needs review');
+                        ev.push(z);
+                        j.done.push(z);
+                    }
+                    j.types = j.types.filter(type => type !== 'Paid break');
+                }
+                else {
+                    missing.push(x.name + ' — recorded paid break is ' + x.paidDuration + ' min; ' + paid + ' min entitlement remains outstanding');
+                }
+            }
+            if (x.lunchCompleted) {
+                if (x.lunchDuration === meal) {
+                    let z = { who: x.id, cover: null, room: x.room, s: x.lunchTime, e: x.lunchTime + meal, type: 'Lunch', self: true, completed: true };
+                    if (!Number.isFinite(x.lunchTime) || z.e > x.e || z.s < x.s) {
+                        missing.push(x.name + ' — completed lunch: time is outside the shift');
+                    }
+                    else {
+                        if (!safe(z, ev))
+                            missing.push(x.name + ' — completed lunch: coverage conflict needs review');
+                        ev.push(z);
+                        j.done.push(z);
+                    }
+                    j.types = j.types.filter(type => type !== 'Lunch');
+                }
+                else {
+                    missing.push(x.name + ' — recorded lunch is ' + x.lunchDuration + ' min; ' + meal + ' min entitlement remains outstanding');
+                }
+            }
+        }
+        for (let j of jobs) {
+            let x = j.x;
+            if ((!x.self && !x.completed) || x.paidCompleted)
                 continue;
             let t = x.selfTime, z = { who: x.id, cover: null, room: x.room, s: t, e: t + paid, type: 'Paid break', self: true, completed: x.completed };
             if (x.completed) {
@@ -296,8 +379,8 @@ function generate() {
     let breaks = rows.filter(z => z.type !== 'Programming'), program = rows.filter(z => z.type === 'Programming');
     let table = arr => `<table><thead><tr><th>Time</th><th>Educator</th><th>Activity</th><th>Room</th><th>Cover</th></tr></thead><tbody>${arr.map(z => `<tr><td>${fmt(z.s)}–${fmt(z.e)}</td><td>${esc(name(z.who))}</td><td>${z.type}</td><td>${rooms[z.room]}</td><td>${z.self ? (z.completed ? 'Self-covered (completed)' : 'Self-covered (planned)') : z.cover === null && !staff.find(x => x.id === z.who).float ? 'Internal room coverage' : esc(name(z.cover))}</td></tr>`).join('')}</tbody></table>`;
     let issues = [...missing, ...warnings];
-    latestReviewModel = { staff, events, breaks, program, issues, warnings, deficits, modeAtt, paid, meal, previewCandidate };
-    $('results').innerHTML = `<div class="grid" style="margin-top:18px">${[['Breaks scheduled', breaks.length], ['Programming hours', program.reduce((s, z) => s + z.e - z.s, 0) / 60], ['Coverage deficit periods', deficits.length], ['Scheduling warnings', issues.length]].map(([a, b]) => `<div class=card><p>${a}</p><div class=metric>${b}</div></div>`).join('')}</div><div class=card><h2>Room-based staffing timeline</h2><p>Forecast or booking figures are not actual attendance. Working count excludes unassigned floaters, breaks and programming.</p><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Under 3</th><th>3+</th><th>Whole service (reference only)</th><th>Room/group min.</th><th>Assigned working</th><th>Local staffing shortfall</th></tr></thead><tbody>${ratioRows.map(r => `<tr><td>${fmt(r.s)}–${fmt(r.e)}</td><td>${r.u}</td><td>${r.o}</td><td>${r.whole}</td><td>${r.oper}</td><td>${r.working}</td><td>${r.short}</td></tr>`).join('')}</tbody></table></div></div><div class=card><h2>Schedule timeline</h2>${staff.map(x => `<div class=line><span>${esc(x.name)}</span><div class=track>${rows.filter(z => z.who === x.id || z.cover === x.id).map(z => `<div class=bar style="left:${(z.s - start) / (end - start) * 100}%;width:${(z.e - z.s) / (end - start) * 100}%;background:${z.type === 'Programming' ? '#a2d6c1' : z.type === 'Lunch' ? '#aabce9' : '#f2cf91'}" title="${fmt(z.s)}–${fmt(z.e)} ${esc(name(z.who))}">${fmt(z.s)} ${z.type}</div>`).join('')}</div></div>`).join('')}<p>${fmt(start)} – ${fmt(end)} · Bars include coverage duties.</p></div><div class=card><h2>Break lists</h2>${floats.map(f => `<h3>${esc(f.name)} — coverage until ${fmt(f.ret)}</h3>${table(breaks.filter(z => z.cover === f.id || (z.cover === null && z.who === f.id)))}`).join('')}<h3>Internal room coverage</h3>${table(breaks.filter(z => z.cover === null && !z.self && !floats.some(f => f.id === z.who)))}<h3>Morning self-covered breaks</h3>${table(breaks.filter(z => z.self))}</div><div class=card><h2>Educator entitlement tracker</h2><table><thead><tr><th>Educator</th><th>Paid break</th><th>Lunch</th><th>Programming minutes allocated / due</th></tr></thead><tbody>${staff.map(x => { let status = k => { let z = breaks.find(z => z.who === x.id && z.type === k); return z ? (z.completed ? 'Completed' : 'Scheduled') : (x.breaks === 'Both' || x.breaks === (k === 'Lunch' ? '30 only' : '20 only') ? 'Not allocated' : 'Not required'); }; return `<tr><td>${esc(x.name)}</td><td>${status('Paid break')}</td><td>${status('Lunch')}</td><td>${program.filter(z => z.who === x.id).reduce((s, z) => s + z.e - z.s, 0)} / ${x.due}</td></tr>`; }).join('')}</tbody></table></div><div class=card><h2>Programming list</h2>${program.length ? table(program) : '<p>No requested programming block allocated.</p>'}</div><div class=card><h2>Review before use</h2>${issues.length ? issues.map(x => `<p class=warn>${esc(x)}</p>`).join('') : '<p class=good>No break timing warnings found; check coverage separately.</p>'}${deficits.map(z => `<p class=warn>${rooms[z.room]} ${fmt(z.s)}–${fmt(z.e)}: ${z.short} additional educator(s) indicated by ${modeAtt === 'actual' && att.some(a => a.kind === 'actual' && a.t === z.s) && z.e === z.s + 5 ? 'actual snapshot' : modeAtt === 'book' ? 'booking plan' : 'forecast'}.</p>`).join('')}<p>Room/group numerical checks govern scheduling. Whole-service minimum is reference only and never authorises coverage. Local shortages cannot be offset by surplus in another room. Existing shortages are flagged, not repaired. Floaters' own breaks before return assume they are not counted in room staffing. Three heuristic scheduling passes prioritise morning 20s and preferred lunch windows; earliest lunch is preferred; fallback may schedule earlier with warning. Existing shortages remain warnings. Scheduling may miss feasible arrangements. Floater return times are manual and remain hard limits. Programming can be adjacent to breaks but is not yet jointly optimised with them. Enter realistic morning attendance adjustments to validate self-coverage. Programming due is manually entered; no weekly persistence. Programming is allocated only when entered as due. No qualification or supervision checks.</p></div>`;
+    latestReviewModel = { staff, events, breaks, program, issues, warnings, deficits, modeAtt, paid, meal, previewCandidate, liveMode };
+    $('results').innerHTML = `<div class="grid" style="margin-top:18px">${[['Educators on today’s team', rosteredStaff], ['Breaks scheduled', breaks.length], ['Programming hours', program.reduce((s, z) => s + z.e - z.s, 0) / 60], ['Coverage periods to review', deficits.length]].map(([a, b]) => `<div class=card><p>${a}</p><div class=metric>${b}</div></div>`).join('')}</div><div class=card><h2>Room-based staffing timeline</h2><p>Forecast or booking figures are not actual attendance. Working count excludes unassigned floaters, breaks and programming.</p><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Under 3</th><th>3+</th><th>Whole service (reference only)</th><th>Room/group min.</th><th>Assigned working</th><th>Local staffing shortfall</th></tr></thead><tbody>${ratioRows.map(r => `<tr><td>${fmt(r.s)}–${fmt(r.e)}</td><td>${r.u}</td><td>${r.o}</td><td>${r.whole}</td><td>${r.oper}</td><td>${r.working}</td><td>${r.short}</td></tr>`).join('')}</tbody></table></div></div><div class=card><h2>Schedule timeline</h2>${staff.map(x => `<div class=line><span>${esc(name(x.id))}</span><div class=track>${rows.filter(z => z.who === x.id || z.cover === x.id).map(z => `<div class=bar style="left:${(z.s - start) / (end - start) * 100}%;width:${(z.e - z.s) / (end - start) * 100}%;background:${z.type === 'Programming' ? '#a2d6c1' : z.type === 'Lunch' ? '#aabce9' : '#f2cf91'}" title="${fmt(z.s)}–${fmt(z.e)} ${esc(name(z.who))}">${fmt(z.s)} ${z.type}</div>`).join('')}</div></div>`).join('')}<p>${fmt(start)} – ${fmt(end)} · Bars include coverage duties.</p></div><div class=card><h2>Break lists</h2>${floats.map(f => `<h3>${esc(name(f.id))} — cover availability until ${fmt(f.ret)}</h3>${table(breaks.filter(z => z.cover === f.id || (z.cover === null && z.who === f.id)))}`).join('')}<h3>Internal room coverage</h3>${table(breaks.filter(z => z.cover === null && !z.self && !floats.some(f => f.id === z.who)))}<h3>Morning self-covered breaks</h3>${table(breaks.filter(z => z.self))}</div><div class=card><h2>Educator entitlement tracker</h2><table><thead><tr><th>Educator</th><th>Paid break</th><th>Lunch</th><th>Programming minutes allocated / due</th></tr></thead><tbody>${staff.map(x => { let status = k => { let z = breaks.find(z => z.who === x.id && z.type === k); return z ? (z.completed ? 'Completed' : 'Scheduled') : (x.breaks === 'Both' || x.breaks === (k === 'Lunch' ? '30 only' : '20 only') ? 'Not allocated' : 'Not required'); }; return `<tr><td>${esc(name(x.id))}</td><td>${status('Paid break')}</td><td>${status('Lunch')}</td><td>${program.filter(z => z.who === x.id).reduce((s, z) => s + z.e - z.s, 0)} / ${x.due}</td></tr>`; }).join('')}</tbody></table></div><div class=card><h2>Programming list</h2>${program.length ? table(program) : '<p>No requested programming block allocated.</p>'}</div><div class=card><h2>Review before use</h2>${issues.length ? issues.map(x => `<p class=warn>${esc(x)}</p>`).join('') : '<p class=good>No break timing warnings found; check coverage separately.</p>'}${deficits.map(z => `<p class=warn>${rooms[z.room]} ${fmt(z.s)}–${fmt(z.e)}: ${z.short} additional educator(s) indicated by ${modeAtt === 'actual' && att.some(a => a.kind === 'actual' && a.t === z.s) && z.e === z.s + 5 ? 'actual snapshot' : modeAtt === 'book' ? 'booking plan' : 'forecast'}.</p>`).join('')}<p>Room/group numerical checks govern scheduling. Whole-service minimum is reference only and never authorises coverage. Local shortages cannot be offset by surplus in another room. Existing shortages are flagged, not repaired. Floaters' own breaks before return assume they are not counted in room staffing. Three heuristic scheduling passes prioritise morning 20s and preferred lunch windows; earliest lunch is preferred; fallback may schedule earlier with warning. Existing shortages remain warnings. Scheduling may miss feasible arrangements. Floater return times are manual and remain hard limits. Programming can be adjacent to breaks but is not yet jointly optimised with them. Enter realistic morning attendance adjustments to validate self-coverage. Programming due is manually entered; no weekly persistence. Programming is allocated only when entered as due. No qualification or supervision checks.</p></div>`;
 }
 function refreshSchedule() {
     $('results').classList.remove('stale');
@@ -307,10 +390,12 @@ function refreshSchedule() {
         generate();
         groupReviewWarnings();
         $('refreshStatus').textContent = 'Schedule refreshed at ' + new Date().toLocaleTimeString();
+        updateWorkflowProgress();
     }
     catch (e) {
         $('results').textContent = 'Schedule could not be generated: ' + e.message;
         $('refreshStatus').textContent = 'Please correct inputs and try again.';
+        updateWorkflowProgress();
     }
 }
 function groupReviewWarnings() {
@@ -353,7 +438,7 @@ function groupReviewWarnings() {
     const hasUnresolvedRequired = breakIssues.length || programIssues.length || historicalIssues.length || hardTimingIssues.length || otherIssues.length || coveragePeriods;
     const issueCard = (severity, label, title, body) => `<section class="review-issue severity-${severity}"><div class="review-heading"><span class="severity-label">${label}</span><h3>${title}</h3></div>${body}</section>`;
     const actionLink = (target, label) => `<a class="review-action" href="#${target}">${label}</a>`;
-    let html = `<h2>Review before use</h2><p class="review-intro">Priority-ordered actions. This planner checks numerical staffing inputs only; managers must verify attendance, qualifications, supervision, and applicable centre requirements.</p>`;
+    let html = `<h2>Review before use</h2><p class="review-intro">${model.liveMode ? 'Live mode: completed activities are preserved and remaining allocations start from the current time.' : 'Planning mode: optimise future allocations without live-day completion locks.'} Priority-ordered actions. This planner checks numerical staffing inputs only; managers must verify attendance, qualifications, supervision, and applicable centre requirements.</p>`;
     if (coverageByRoom.length) {
         let rows = coverageByRoom.map(group => `<li><strong>${esc(group.room)}</strong><ul>${group.periods.map(period => `<li>${fmt(period.s)}–${fmt(period.e)}: ${period.short} additional educator(s) indicated by ${model.modeAtt === 'book' ? 'bookings' : model.modeAtt === 'forecast' ? 'forecast' : 'the attendance snapshot/forecast'}.</li>`).join('')}</ul></li>`).join('');
         html += issueCard('red', 'RED · IMMEDIATE COVERAGE REVIEW', `${coveragePeriods} room coverage shortfall${coveragePeriods === 1 ? '' : 's'}`, `<p>Potentially insufficient numerical coverage is shown for these periods. Do not rely on a whole-service surplus to cover a physically separate room.</p><ul class="review-people">${rows}</ul><p><strong>General suggestions — verify before changing the roster:</strong></p><ol><li>Confirm current room counts; bookings and forecasts are not actual attendance.</li><li>Check room assignments, any physically combined rooms, and educator availability.</li><li>Arrange eligible cover or revise the roster, then regenerate and review.</li></ol><div class="review-actions">${actionLink('attendanceCard', 'Review attendance')}${actionLink('staffCard', 'Review educator shifts')}</div>`);
@@ -436,16 +521,155 @@ function groupReviewWarnings() {
         }
     });
 }
-function markDirty() { $('refreshStatus').textContent = 'Inputs changed — tap Generate / refresh schedule.'; $('results').classList.add('stale'); $('results').querySelectorAll('[data-review-preview], [data-review-apply]').forEach(button => button.disabled = true); }
+let autoUpdateTimer = null;
+const workflowStorageKey = 'ratioflow-guided-workflow';
+function updateBookingSummary() {
+    let booking = [...$('attendance').rows].find(row => row.dataset.base === '1');
+    let counts = booking ? [...booking.querySelectorAll('input[type=number]')].map(input => Number(input.value)) : [];
+    if (counts.length !== 8 || counts.some(value => !Number.isInteger(value) || value < 0))
+        return;
+    let children = counts.reduce((total, value) => total + value, 0);
+    let need = rooms.reduce((total, _, i) => total + mixedNeed(counts[i * 2], counts[i * 2 + 1], +$('ratioU').value, +$('ratioO').value), 0);
+    $('bookingSummary').innerHTML = `<strong>${children} expected children</strong><span>Across ${rooms.length} rooms · ${need} educators indicated by configured room ratios</span>`;
+    window.dispatchEvent(new CustomEvent('ratioflow:bookings-updated'));
+}
+function updateWorkflowProgress() {
+    const storedStep = Number(localStorage.getItem(workflowStorageKey)) || 1;
+    const currentStep = Math.min(5, Math.max(1, storedStep));
+    for (let step = 1; step <= 5; step++) {
+        let button = document.querySelector(`[data-workflow-step="${step}"]`);
+        let panel = document.querySelector(`[data-workflow-panel="${step}"]`);
+        let status = document.querySelector(`[data-step-status="${step}"]`);
+        if (!button || !panel || !status)
+            continue;
+        let bookings = window.RatioFlowPlanner?.getBookings() || [];
+        let complete = step === 1
+            ? bookings.length === 8 && bookings.every(value => Number.isInteger(value) && value >= 0)
+            : step === 2
+                ? !!window.RatioFlowWorkspace?.latestAttendance()?.stamp
+                : step === 3
+                    ? [...$('staff').rows].some(row => !row.querySelector('[aria-label="Educator absent"]')?.checked)
+                    : step === 4
+                        ? $('refreshStatus').textContent.startsWith('Schedule refreshed at') && !$('results').querySelector('.review-issue.severity-red,.review-issue.severity-orange')
+                        : step === 5
+                            ? Boolean(window.RatioFlowWorkspace?.isDayClosed())
+                            : false;
+        button.classList.toggle('is-current', step === currentStep);
+        button.classList.toggle('is-complete', complete);
+        button.setAttribute('aria-current', step === currentStep ? 'step' : 'false');
+        status.textContent = complete ? 'Complete' : step === currentStep ? 'In progress' : 'Waiting';
+        let detail = button.querySelector('small');
+        if (step === 1 && bookings.length === 8) {
+            let children = bookings.reduce((total, value) => total + (Number.isInteger(value) ? value : 0), 0);
+            if (detail)
+                detail.textContent = `${children} expected children · ${rooms.length} rooms`;
+        }
+        else if (step === 2) {
+            let snapshot = window.RatioFlowWorkspace?.latestAttendance();
+            if (snapshot && detail) {
+                let expected = bookings.reduce((total, value) => total + (Number.isInteger(value) ? value : 0), 0);
+                let present = snapshot.counts.reduce((total, value, index) => total + (index % 3 === 2 ? 0 : value), 0);
+                detail.textContent = `${present} present · ${Math.max(0, expected - present)} expected arrivals`;
+            }
+        }
+        else if (step === 3 && detail) {
+            let summary = window.RatioFlowPlanner?.getStaffSummary();
+            if (summary)
+                detail.textContent = `${summary.educators} educators · ${summary.breakCover} cover · ${summary.managementRelief} manager`;
+        }
+        else if (step === 4 && detail) {
+            let issues = $('results').querySelectorAll('.review-issue.severity-red,.review-issue.severity-orange').length;
+            detail.textContent = $('refreshStatus').textContent.startsWith('Schedule refreshed at') ? (issues ? `${issues} urgent or outstanding items` : 'Schedule updated · review before use') : 'Updates automatically as you edit';
+        }
+        else if (step === 5 && detail && window.RatioFlowWorkspace?.isDayClosed())
+            detail.textContent = 'Day marked reviewed';
+        panel.hidden = step !== currentStep;
+    }
+}
+function selectWorkflowStep(step) {
+    localStorage.setItem(workflowStorageKey, String(step));
+    updateWorkflowProgress();
+    document.querySelector(`[data-workflow-panel="${step}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function markDirty() {
+    $('refreshStatus').textContent = 'Updating schedule…';
+    $('results').classList.add('stale');
+    $('results').querySelectorAll('[data-review-preview], [data-review-apply]').forEach(button => button.disabled = true);
+    updateBookingSummary();
+    updateWorkflowProgress();
+    clearTimeout(autoUpdateTimer);
+    autoUpdateTimer = setTimeout(autoSaveAndUpdate, 700);
+}
+function autoSaveAndUpdate() {
+    try {
+        let pack = collectLocalPack();
+        let blank = hasIncompletePlannerInput();
+        let key = 'ratioflow-v7', undoKey = 'ratioflow-v7-undo', draftKey = 'ratioflow-v7-draft';
+        if (plannerStorageUnreadable)
+            throw Error('Saved planner could not be restored; existing data remains untouched.');
+        if (blank) {
+            localStorage.setItem(draftKey, JSON.stringify(pack));
+            localStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
+            $('saveStatus').textContent = 'Incomplete draft saved on this device';
+            $('refreshStatus').textContent = 'Fill the remaining fields to update the schedule.';
+            updateWorkflowProgress();
+            return;
+        }
+        let serialized = JSON.stringify(pack), previous = localStorage.getItem(key);
+        if (previous && previous !== serialized)
+            localStorage.setItem(undoKey, previous);
+        validatePlannerBackup(pack);
+        localStorage.setItem(key, serialized);
+        let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+        datePacks[pack.date] = pack;
+        localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
+        localStorage.removeItem(draftKey);
+        localStorage.removeItem(`ratioflow-v7-draft:${pack.date}`);
+        $('saveStatus').textContent = 'Saved just now';
+        $('undoLastChange').hidden = !localStorage.getItem(undoKey);
+        refreshSchedule();
+    }
+    catch (error) {
+        $('saveStatus').textContent = error.message.includes('existing data remains untouched') ? error.message : 'Auto-save failed — export a backup before continuing.';
+        $('refreshStatus').textContent = 'Schedule update failed.';
+    }
+}
 $('regenerate').addEventListener('click', refreshSchedule);
 $('inputs').addEventListener('input', e => { if (e.target.id !== 'profileName')
     markDirty(); });
 $('inputs').addEventListener('change', e => { if (e.target.id !== 'profileName')
     markDirty(); });
+document.addEventListener('input', e => { if (e.target.closest('#rulesCard') && e.target.id !== 'profileName')
+    markDirty(); });
+document.addEventListener('change', e => { if (e.target.closest('#rulesCard') && e.target.id !== 'profileName')
+    markDirty(); });
+document.querySelectorAll('[data-workflow-step]').forEach(button => button.addEventListener('click', () => selectWorkflowStep(Number(button.dataset.workflowStep))));
+document.querySelectorAll('[data-page="Today"]').forEach(button => button.addEventListener('click', updateWorkflowProgress));
+document.querySelectorAll('#staffCard input,#staffCard select,#attendanceCard input,#attendanceCard select').forEach(input => input.addEventListener('input', () => updateBookingSummary()));
 new MutationObserver(markDirty).observe($('staff'), { childList: true });
 new MutationObserver(markDirty).observe($('attendance'), { childList: true });
 $('pattern').innerHTML = patternDefaults.map(([t, p], i) => `<label style="display:inline-block;margin:5px"><input aria-label="Forecast time ${i + 1}" id="pt${i}" type="time" value="${t}"><input aria-label="Forecast percentage ${i + 1}" id="pp${i}" type="number" min="0" max="100" value="${p}">%</label>`).join('');
 $('actualAdd').onclick = () => { let now = new Date(), t = fmt(now.getHours() * 60 + Math.floor(now.getMinutes() / 5) * 5); addAttendance([t, ...[...$('attendance').lastElementChild.querySelectorAll('input[type=number]')].map(x => x.value)]); let r = $('attendance').lastElementChild; r.querySelector('select').value = 'actual'; $('attMode').value = 'actual'; markDirty(); };
+$('addAttendance').onclick = () => { addAttendance(); $('attendance').lastElementChild.querySelector('input[type=time]')?.focus(); };
+function addProfileToToday(profile) {
+    let row = addStaff([profile.name, profile.room, profile.start, profile.end, 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
+    markDirty();
+    return row;
+}
+$('addSavedEducator').onclick = () => {
+    let profile = window.RatioFlowWorkspace?.profiles().find(item => item.id === $('savedEducatorSelect').value);
+    if (profile)
+        addProfileToToday(profile);
+};
+window.addEventListener('ratioflow:profiles-updated', refreshSavedEducatorOptions);
+function refreshSavedEducatorOptions() {
+    let select = $('savedEducatorSelect');
+    if (!select)
+        return;
+    let profiles = window.RatioFlowWorkspace?.profiles() || [];
+    select.innerHTML = profiles.length ? `<option value="">Choose an educator</option>${profiles.map(profile => `<option value="${esc(profile.id)}">${esc(profile.name)} · ${esc(profile.room)} · ${esc(profile.start)}–${esc(profile.end)}</option>`).join('')}` : '<option value="">Create profiles in Educators first</option>';
+    $('addSavedEducator').disabled = profiles.length === 0;
+}
 const caps = [8, 16, 11, 33];
 $('capacities').innerHTML = rooms.map((r, i) => `<label style="display:inline-block;margin:6px">${r} capacity <input id="cap${i}" type="number" min="0" value="${caps[i]}"></label>`).join('');
 function snapshotRows() { return [...$('attendance').rows]; }
@@ -500,13 +724,43 @@ $('balanceSnapshot').onchange = scanBalance;
 $('inputs').addEventListener('input', () => { $('balanceResults').replaceChildren(); });
 new MutationObserver(() => { updateSnapshots(); $('balanceResults').replaceChildren(); }).observe($('attendance'), { childList: true });
 updateSnapshots();
-function collectLocalPack() { return { combos: readCombos(), settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]), staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)), att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) })) }; }
-function validatePlannerBackup(pack) {
+function hasIncompletePlannerInput() {
+    if ([...document.querySelectorAll('.settings input[type=number],#pattern input[type=number],#staff input[type=number],#attendance input[type=number],#capacities input[type=number]')]
+        .some(input => !input.value.trim()))
+        return true;
+    if ([...$('staff').rows].some(row => {
+        let name = row.querySelector('input[type=text]');
+        let times = [...row.querySelectorAll('input[type=time]')];
+        return !name?.value.trim() || times.slice(0, 3).some(input => !input.value);
+    }))
+        return true;
+    if ([...$('attendance').rows].filter(row => row.dataset.base !== '1').some(row => !row.querySelector('input[type=time]')?.value))
+        return true;
+    return [...document.querySelectorAll('.settings input[type=time]')].some(input => !input.value);
+}
+function collectLocalPack() {
+    return {
+        schemaVersion: 2,
+        date: window.RatioFlowWorkspace?.date?.() || new Date().toLocaleDateString('en-CA'),
+        mode: $('scheduleMode')?.value || 'planning',
+        combos: readCombos(),
+        settings: [...document.querySelectorAll('.settings input,.settings select,#capacities input,#pattern input,#attMode,#scheduleMode')].map(x => [x.id, x.type === 'checkbox' ? x.checked : x.value]),
+        staff: [...$('staff').rows].map(r => [...r.querySelectorAll('input,select')].map(x => x.type === 'checkbox' ? x.checked : x.value)),
+        att: snapshotRows().map(r => ({ base: r.dataset.base === '1', kind: r.querySelector('select')?.value, v: [...r.querySelectorAll('input')].map(x => x.value) }))
+    };
+}
+function validatePlannerBackup(pack, allowIncomplete = false) {
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-    const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
-    const validCounts = values => values.every(value => typeof value === 'string' && /^\d+$/.test(value));
+    const validTime = value => typeof value === 'string' && (allowIncomplete ? value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value) : /^([01]\d|2[0-3]):[0-5]\d$/.test(value));
+    const validCounts = values => values.every(value => typeof value === 'string' && (allowIncomplete ? /^\d*$/.test(value) : /^\d+$/.test(value)));
     if (!record(pack) || !Array.isArray(pack.settings) || !Array.isArray(pack.staff) || !Array.isArray(pack.att))
         throw Error('Invalid planner backup structure.');
+    if (pack.schemaVersion !== undefined && (!Number.isInteger(pack.schemaVersion) || pack.schemaVersion < 1))
+        throw Error('Invalid planner schema version.');
+    if (pack.date !== undefined && (typeof pack.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(pack.date)))
+        throw Error('Invalid planner date.');
+    if (pack.mode !== undefined && !['planning', 'live'].includes(pack.mode))
+        throw Error('Invalid planner mode.');
     if (!Array.isArray(pack.combos)) {
         if (pack.combos !== undefined)
             throw Error('Invalid planner room combinations.');
@@ -530,17 +784,41 @@ function saveLocal() { try {
         return;
     }
     let pack = collectLocalPack();
+    let blank = hasIncompletePlannerInput();
+    if (blank) {
+        validatePlannerBackup(pack, true);
+        localStorage.setItem(`ratioflow-v7-draft:${pack.date}`, JSON.stringify(pack));
+        $('saveStatus').textContent = 'Incomplete draft saved on this device';
+        return;
+    }
+    validatePlannerBackup(pack);
     localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    datePacks[pack.date] = pack;
+    localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
     $('saveStatus').textContent = 'Saved on this browser';
 }
 catch (e) {
     $('saveStatus').textContent = 'Local saving unavailable';
 } }
 function loadLocal() { try {
-    let raw = localStorage.getItem('ratioflow-v7');
+    let saved = localStorage.getItem('ratioflow-v7');
+    let draft = localStorage.getItem('ratioflow-v7-draft');
+    let date = window.RatioFlowWorkspace?.date?.();
+    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    let dateSaved = date ? datePacks[date] : null;
+    let dateDraft = date ? JSON.parse(localStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null') : null;
+    let globalDraft = draft ? JSON.parse(draft) : null;
+    if (globalDraft && globalDraft.date && date && globalDraft.date !== date)
+        globalDraft = null;
+    if (saved)
+        validatePlannerBackup(JSON.parse(saved));
+    if (dateSaved)
+        validatePlannerBackup(dateSaved);
+    let raw = dateDraft ? JSON.stringify(dateDraft) : (dateSaved ? JSON.stringify(dateSaved) : (globalDraft ? JSON.stringify(globalDraft) : saved));
     if (!raw)
         return;
-    let p = validatePlannerBackup(JSON.parse(raw));
+    let p = validatePlannerBackup(JSON.parse(raw), Boolean(draft));
     loadedPlannerPack = p;
     p.settings.forEach(([id, v]) => { if ($(id)) {
         if ($(id).type === 'checkbox')
@@ -563,8 +841,25 @@ catch (e) {
     $('saveStatus').textContent = 'Saved planner could not be restored; existing data remains untouched.';
 } }
 $('saveLocal').onclick = saveLocal;
+$('undoLastChange').onclick = () => {
+    let previous = localStorage.getItem('ratioflow-v7-undo');
+    if (!previous)
+        return;
+    try {
+        validatePlannerBackup(JSON.parse(previous));
+        localStorage.setItem('ratioflow-v7', previous);
+        localStorage.removeItem('ratioflow-v7-undo');
+        localStorage.removeItem('ratioflow-v7-draft');
+        location.reload();
+    }
+    catch {
+        $('saveStatus').textContent = 'Could not undo — saved data was left unchanged.';
+    }
+};
 $('clearLocal').onclick = () => { try {
     localStorage.removeItem('ratioflow-v7');
+    localStorage.removeItem('ratioflow-v7-draft');
+    localStorage.removeItem('ratioflow-v7-undo');
     plannerStorageUnreadable = false;
     loadedPlannerPack = null;
     $('saveStatus').textContent = 'Saved copy removed';
@@ -572,20 +867,141 @@ $('clearLocal').onclick = () => { try {
 catch (e) {
     $('saveStatus').textContent = 'Storage unavailable';
 } };
+function applyPlannerPack(p) {
+    p.settings.forEach(([id, v]) => {
+        if ($(id)) {
+            if ($(id).type === 'checkbox')
+                $(id).checked = v;
+            else
+                $(id).value = v;
+        }
+    });
+    $('staff').replaceChildren();
+    p.staff.forEach(a => {
+        let r = addStaff(a.slice(0, 8));
+        [...r.querySelectorAll('input,select')].forEach((x, i) => {
+            if (x.type === 'checkbox')
+                x.checked = !!a[i];
+            else
+                x.value = a[i];
+        });
+    });
+    $('attendance').replaceChildren();
+    p.att.forEach(a => {
+        addAttendance(a.base ? ['00:00', ...a.v] : a.v, a.base);
+        if (!a.base)
+            $('attendance').lastElementChild.querySelector('select').value = a.kind || 'forecast';
+    });
+    updateSnapshots();
+}
+function loadDate(date, roster = [], initializeEmpty = false) {
+    let datePacks = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    let dateDraft = JSON.parse(localStorage.getItem(`ratioflow-v7-draft:${date}`) || 'null');
+    let p = dateDraft || datePacks[date];
+    if (p) {
+        try {
+            applyPlannerPack(validatePlannerBackup(p, Boolean(dateDraft)));
+        }
+        catch (error) {
+            $('saveStatus').textContent = 'Date planner could not be restored: ' + error.message;
+            return;
+        }
+    }
+    else if (initializeEmpty) {
+        $('staff').replaceChildren();
+        if (Array.isArray(roster) && roster.length)
+            roster.forEach(a => addStaff(a.slice(0, 8)));
+        [...$('attendance').rows].filter(row => row.dataset.base !== '1').forEach(row => row.remove());
+        updateSnapshots();
+    }
+    if ($('scheduleMode') && (p?.mode || datePacks[date]?.mode))
+        $('scheduleMode').value = p?.mode || datePacks[date].mode;
+    markDirty();
+}
 window.RatioFlowPlanner = {
+    loadDate,
+    syncCompletedActivities() {
+        markDirty();
+    },
+    loadRoster(roster) {
+        if (!Array.isArray(roster))
+            throw Error('Roster must be a list.');
+        $('staff').replaceChildren();
+        roster.forEach(a => addStaff(a.slice(0, 8)));
+        markDirty();
+    },
     exportBackup() {
         if (plannerStorageUnreadable)
             throw Error('Saved planner could not be restored; the original data was left untouched.');
         return collectLocalPack();
     },
     validateBackup: validatePlannerBackup,
+    getBookings() {
+        let row = [...$('attendance').rows].find(item => item.dataset.base === '1');
+        return row ? [...row.querySelectorAll('input[type=number]')].map(input => Number(input.value)) : [];
+    },
+    getStaffCount() {
+        return [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Educator absent"]')?.checked).length;
+    },
+    getStaffSummary() {
+        let rows = [...$('staff').rows].filter(row => !row.querySelector('[aria-label="Educator absent"]')?.checked);
+        return {
+            educators: rows.length,
+            breakCover: rows.filter(row => ['Floater', 'Management relief'].includes(row.querySelectorAll('select')[1].value)).length,
+            managementRelief: rows.filter(row => row.querySelectorAll('select')[1].value === 'Management relief').length
+        };
+    },
+    setActualAttendance(snapshot) {
+        if (!Array.isArray(snapshot.counts) || snapshot.counts.length !== 12 || !snapshot.counts.every(value => Number.isInteger(value) && value >= 0))
+            throw Error('Actual attendance must include valid counts for every room and age group.');
+        let timestamp = new Date(snapshot.stamp || Date.now());
+        timestamp.setMinutes(Math.floor(timestamp.getMinutes() / 5) * 5, 0, 0);
+        let time = `${String(timestamp.getHours()).padStart(2, '0')}:${String(timestamp.getMinutes()).padStart(2, '0')}`;
+        [...$('attendance').rows].filter(row => row.dataset.base !== '1' && row.querySelector('select')?.value === 'actual' && row.querySelector('input[type=time]')?.value === time).forEach(row => row.remove());
+        addAttendance([time, ...snapshot.counts.filter((_, index) => index % 3 !== 2)]);
+        $('attendance').lastElementChild.querySelector('select').value = 'actual';
+        $('attMode').value = 'actual';
+        updateSnapshots();
+        markDirty();
+    },
+    addEducatorProfile(profile) {
+        if (!profile || typeof profile.name !== 'string' || !rooms.includes(profile.room))
+            throw Error('Select a valid saved educator profile.');
+        return addProfileToToday(profile);
+    },
     restoreBackup(pack) {
-        localStorage.setItem('ratioflow-v7', JSON.stringify(validatePlannerBackup(pack)));
+        let validated = validatePlannerBackup(pack);
+        let date = validated.date || window.RatioFlowWorkspace?.date?.() || new Date().toLocaleDateString('en-CA');
+        validated.date = date;
+        let previousPrimary = localStorage.getItem('ratioflow-v7');
+        let previousDatePacks = localStorage.getItem('ratioflow-v7-dates');
+        let datePacks;
+        try {
+            datePacks = JSON.parse(previousDatePacks || '{}');
+        }
+        catch {
+            throw Error('Existing date-specific planner data is unreadable; restore was cancelled.');
+        }
+        datePacks[date] = validated;
+        try {
+            localStorage.setItem('ratioflow-v7-dates', JSON.stringify(datePacks));
+            localStorage.setItem('ratioflow-v7', JSON.stringify(validated));
+        }
+        catch (error) {
+            if (previousPrimary === null) localStorage.removeItem('ratioflow-v7');
+            else localStorage.setItem('ratioflow-v7', previousPrimary);
+            if (previousDatePacks === null) localStorage.removeItem('ratioflow-v7-dates');
+            else localStorage.setItem('ratioflow-v7-dates', previousDatePacks);
+            throw error;
+        }
+        localStorage.removeItem('ratioflow-v7-draft');
+        localStorage.removeItem(`ratioflow-v7-draft:${date}`);
         location.reload();
     }
 };
 loadLocal();
 (loadedPlannerPack?.combos || []).forEach(addCombination);
+refreshSavedEducatorOptions();
 function mixedNeed(u, o, ru = 4, ro = 11) { let a = Math.ceil(u / ru); return a + Math.ceil(Math.max(0, o - (a * ru - u)) / ro); }
 function readCombos() { return [...$('combos').children].map((r, i) => { let [a, b] = [...r.querySelectorAll('select')].map(x => +x.value), [s, e] = [...r.querySelectorAll('input')].map(x => mins(x.value)); if (a === b || !Number.isFinite(s) || !Number.isFinite(e) || s % 5 || e % 5 || e <= s)
     throw Error('Room combination ' + (i + 1) + ': choose different rooms and valid five-minute times.'); return { a, b, s, e }; }); }
@@ -599,4 +1015,6 @@ $('addCombo').onclick = () => addCombination();
 ['mixU', 'mixO', 'mixE', 'ratioU', 'ratioO'].forEach(k => $(k).addEventListener('input', updateMix));
 $('mixBookings').onclick = () => { let n = [...$('attendance').rows[0].querySelectorAll('input[type=number]')].map(x => +x.value); let i = +$('mixRoom').value; $('mixU').value = n[2 * i]; $('mixO').value = n[2 * i + 1]; updateMix(); };
 updateMix();
+updateBookingSummary();
+updateWorkflowProgress();
 setTimeout(refreshSchedule, 0);
