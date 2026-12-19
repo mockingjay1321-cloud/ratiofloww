@@ -7,7 +7,22 @@ const mins = s => { let a = s.split(':').map(Number); return a[0] * 60 + a[1]; }
 const fmt = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const opts = (a, v) => a.map(x => `<option ${x === v ? 'selected' : ''}>${x}</option>`).join('');
-function addStaff(a = ['New educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', 'Both', 0]) { let room = a[1] === breakStaffRoom ? breakStaffRoom : a[1]; let role = room === breakStaffRoom ? 'Floater' : a[4]; let tr = document.createElement('tr'); tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts([...rooms, breakStaffRoom], room)}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater', 'Management relief'], role)}</select></td><td><input type=time value="${esc(a[5])}"></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[6])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[7])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type=time aria-label="Morning break start"></td><td><input type=checkbox aria-label="Morning break completed"></td><td><input type=checkbox aria-label="Educator absent"></td><td><button type=button aria-label="Remove educator">Remove</button></td>`; ['Educator name', 'Room / return room', 'Start', 'Finish', 'Role', 'Return to room', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Absent today', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector("input,select,button")?.setAttribute("aria-label", label); }); $('staff').append(tr); updateStaffCount(); return tr; }
+function normalizeStaffRow(values) {
+    let row = [...values];
+    if (row.length >= 12)
+        return [...row.slice(0, 5), row[6], row[7], ...row.slice(8)];
+    if (row.length === 8)
+        return [...row.slice(0, 5), row[6], row[7]];
+    return row;
+}
+function addStaff(values = ['New educator', 'Nursery', '08:00', '16:00', 'Room', 'Both', 0]) {
+    let a = normalizeStaffRow(values), room = a[1] === breakStaffRoom ? breakStaffRoom : a[1], role = room === breakStaffRoom ? 'Floater' : a[4], tr = document.createElement('tr');
+    tr.innerHTML = `<td><input type=text value="${esc(a[0])}"></td><td><select>${opts([...rooms, breakStaffRoom], room)}</select></td><td><input type=time value="${esc(a[2])}"></td><td><input type=time value="${esc(a[3])}"></td><td><select>${opts(['Room', 'Floater', 'Management relief'], role)}</select></td><td><select>${opts(['Both', '20 only', '30 only', 'None'], a[5])}</select></td><td><input type=number min=0 max=120 step=5 value="${esc(a[6])}"></td><td><input type="checkbox" aria-label="Self-covered 20"></td><td><input type=time aria-label="Morning break start"></td><td><input type=checkbox aria-label="Morning break completed"></td><td><input type=checkbox aria-label="Educator absent"></td><td><button type=button aria-label="Remove educator">Remove</button></td>`;
+    ['Educator name', 'Usual room / destination', 'Start', 'Finish', 'Role', 'Breaks', 'Programming due (min)', 'Self-covered 20', 'Morning break start', 'Completed?', 'Absent today', 'Remove educator'].forEach((label, i) => { tr.cells[i].dataset.label = label; tr.cells[i].querySelector('input,select,button')?.setAttribute('aria-label', label); });
+    $('staff').append(tr);
+    updateStaffCount();
+    return tr;
+}
 function updateStaffCount() { $('staffCount').textContent = $('staff').rows.length + ' educators'; }
 $('addEducator').addEventListener('click', () => { const tr = addStaff(); tr.scrollIntoView({ block: 'nearest' }); const field = tr.querySelector('input'); field.focus(); field.select(); });
 $('staff').addEventListener('click', e => { if (e.target.closest('button')) {
@@ -61,7 +76,7 @@ function generate() {
             id: i, name: a[0], room: Math.max(0, rooms.indexOf(a[1])), s: mins(a[2]), e: mins(a[3]),
             breakStaff: a[1] === breakStaffRoom,
             float: a[1] === breakStaffRoom || a[4] === 'Floater' || a[4] === 'Management relief', relief: a[4] === 'Management relief',
-            ret: (a[1] === breakStaffRoom || a[4] === 'Floater') && a[4] !== 'Management relief' ? Math.min(mins(a[5]), breakCutoff) : mins(a[5]), breaks: a[6], due: +a[7], self: checks[0].checked, selfTime: mins(a[9]),
+            ret: Math.min(mins(a[3]), breakCutoff), breaks: a[5], due: +a[6], self: checks[0].checked, selfTime: mins(a[8]),
             completed: checks[1].checked || Boolean(completed.some(activity => activity.type === 'Paid break')),
             paidCompleted: paidActivity.duration > 0,
             paidTime: paidActivity.start,
@@ -105,8 +120,6 @@ function generate() {
         checkTime(x.e, label + ' finish');
         if (x.e <= x.s)
             inputIssues.push(label + ': finish must be after start.');
-        if (x.float)
-            checkTime(x.ret, label + ' return to room');
         if (!Number.isFinite(x.due) || x.due < 0 || x.due > 120 || x.due % 5)
             inputIssues.push(label + ': programming must be 0–120 minutes in five-minute increments.');
     }
@@ -478,7 +491,7 @@ function generate() {
     let planningCoverProviders = planningCandidates.filter(person => events.some(event => event.cover === person.id));
     let coverProviders = [...floats, ...planningCoverProviders];
     latestReviewModel = { staff, events, breaks, program, issues, warnings, deficits, modeAtt, paid, meal, previewCandidate, fallbackCandidates, breakCutoff, coverProviders, earlyFinishers, strategy, liveMode };
-    $('results').innerHTML = `<div class="grid" style="margin-top:18px">${[['Educators on today’s team', rosteredStaff], ['Breaks scheduled', breaks.length], ['Programming hours', program.reduce((s, z) => s + z.e - z.s, 0) / 60], ['Coverage periods to review', deficits.length]].map(([a, b]) => `<div class=card><p>${a}</p><div class=metric>${b}</div></div>`).join('')}</div><div class=card><h2>Room-based staffing timeline</h2><p>Forecast or booking figures are not actual attendance. Working count excludes unassigned floaters, breaks and programming.</p><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Under 3</th><th>3+</th><th>Whole service (reference only)</th><th>Room/group min.</th><th>Assigned working</th><th>Local staffing shortfall</th></tr></thead><tbody>${ratioRows.map(r => `<tr><td>${fmt(r.s)}–${fmt(r.e)}</td><td>${r.u}</td><td>${r.o}</td><td>${r.whole}</td><td>${r.oper}</td><td>${r.working}</td><td>${r.short}</td></tr>`).join('')}</tbody></table></div></div><div class=card><h2>Schedule timeline</h2>${staff.map(x => `<div class=line><span>${esc(name(x.id))}</span><div class=track>${rows.filter(z => z.who === x.id || z.cover === x.id).map(z => `<div class=bar style="left:${(z.s - start) / (end - start) * 100}%;width:${(z.e - z.s) / (end - start) * 100}%;background:${z.type === 'Programming' ? '#a2d6c1' : z.type === 'Lunch' ? '#aabce9' : '#f2cf91'}" title="${fmt(z.s)}–${fmt(z.e)} ${esc(name(z.who))}">${fmt(z.s)} ${z.type}</div>`).join('')}</div></div>`).join('')}<p>${fmt(start)} – ${fmt(end)} · Bars include coverage duties.</p></div><div class=card><h2>Break lists</h2>${floats.map(f => `<h3>${esc(name(f.id))} — cover availability until ${fmt(f.ret)}</h3>${table(breaks.filter(z => z.cover === f.id || (z.cover === null && z.who === f.id)))}`).join('')}<h3>Internal room coverage</h3>${table(breaks.filter(z => z.cover === null && !z.self && !floats.some(f => f.id === z.who)))}<h3>Morning self-covered breaks</h3>${table(breaks.filter(z => z.self))}</div><div class=card><h2>Educator entitlement tracker</h2><table><thead><tr><th>Educator</th><th>Paid break</th><th>Lunch</th><th>Programming minutes allocated / due</th></tr></thead><tbody>${staff.map(x => { let status = k => { let z = breaks.find(z => z.who === x.id && z.type === k); return z ? (z.completed ? 'Completed' : 'Scheduled') : (x.breaks === 'Both' || x.breaks === (k === 'Lunch' ? '30 only' : '20 only') ? 'Not allocated' : 'Not required'); }; return `<tr><td>${esc(name(x.id))}</td><td>${status('Paid break')}</td><td>${status('Lunch')}</td><td>${program.filter(z => z.who === x.id).reduce((s, z) => s + z.e - z.s, 0)} / ${x.due}</td></tr>`; }).join('')}</tbody></table></div><div class=card><h2>Programming list</h2>${program.length ? table(program) : '<p>No requested programming block allocated.</p>'}</div><div class=card><h2>Review before use</h2>${issues.length ? issues.map(x => `<p class=warn>${esc(x)}</p>`).join('') : '<p class=good>No break timing warnings found; check coverage separately.</p>'}${deficits.map(z => `<p class=warn>${rooms[z.room]} ${fmt(z.s)}–${fmt(z.e)}: ${z.short} additional educator(s) indicated by ${modeAtt === 'actual' && att.some(a => a.kind === 'actual' && a.t === z.s) && z.e === z.s + 5 ? 'actual snapshot' : modeAtt === 'book' ? 'booking plan' : 'forecast'}.</p>`).join('')}<p>Room/group numerical checks govern scheduling. Whole-service minimum is reference only and never authorises coverage. Local shortages cannot be offset by surplus in another room. Existing shortages are flagged, not repaired. Floaters' own breaks before return assume they are not counted in room staffing. Three heuristic scheduling passes prioritise morning 20s and preferred lunch windows; earliest lunch is preferred; fallback may schedule earlier with warning. Existing shortages remain warnings. Scheduling may miss feasible arrangements. Floater return times are manual and remain hard limits. Programming can be adjacent to breaks but is not yet jointly optimised with them. Enter realistic morning attendance adjustments to validate self-coverage. Programming due is manually entered; no weekly persistence. Programming is allocated only when entered as due. No qualification or supervision checks.</p></div>`;
+    $('results').innerHTML = `<div class="grid" style="margin-top:18px">${[['Educators on today’s team', rosteredStaff], ['Breaks scheduled', breaks.length], ['Programming hours', program.reduce((s, z) => s + z.e - z.s, 0) / 60], ['Coverage periods to review', deficits.length]].map(([a, b]) => `<div class=card><p>${a}</p><div class=metric>${b}</div></div>`).join('')}</div><div class=card><h2>Room-based staffing timeline</h2><p>Forecast or booking figures are not actual attendance. Working count excludes unassigned floaters, breaks and programming.</p><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Under 3</th><th>3+</th><th>Whole service (reference only)</th><th>Room/group min.</th><th>Assigned working</th><th>Local staffing shortfall</th></tr></thead><tbody>${ratioRows.map(r => `<tr><td>${fmt(r.s)}–${fmt(r.e)}</td><td>${r.u}</td><td>${r.o}</td><td>${r.whole}</td><td>${r.oper}</td><td>${r.working}</td><td>${r.short}</td></tr>`).join('')}</tbody></table></div></div><div class=card><h2>Schedule timeline</h2>${staff.map(x => `<div class=line><span>${esc(name(x.id))}</span><div class=track>${rows.filter(z => z.who === x.id || z.cover === x.id).map(z => `<div class=bar style="left:${(z.s - start) / (end - start) * 100}%;width:${(z.e - z.s) / (end - start) * 100}%;background:${z.type === 'Programming' ? '#a2d6c1' : z.type === 'Lunch' ? '#aabce9' : '#f2cf91'}" title="${fmt(z.s)}–${fmt(z.e)} ${esc(name(z.who))}">${fmt(z.s)} ${z.type}</div>`).join('')}</div></div>`).join('')}<p>${fmt(start)} – ${fmt(end)} · Bars include coverage duties.</p></div><div class=card><h2>Break lists</h2>${floats.map(f => `<h3>${esc(name(f.id))} — cover availability until ${fmt(f.ret)}</h3>${table(breaks.filter(z => z.cover === f.id || (z.cover === null && z.who === f.id)))}`).join('')}<h3>Internal room coverage</h3>${table(breaks.filter(z => z.cover === null && !z.self && !floats.some(f => f.id === z.who)))}<h3>Morning self-covered breaks</h3>${table(breaks.filter(z => z.self))}</div><div class=card><h2>Educator entitlement tracker</h2><table><thead><tr><th>Educator</th><th>Paid break</th><th>Lunch</th><th>Programming minutes allocated / due</th></tr></thead><tbody>${staff.map(x => { let status = k => { let z = breaks.find(z => z.who === x.id && z.type === k); return z ? (z.completed ? 'Completed' : 'Scheduled') : (x.breaks === 'Both' || x.breaks === (k === 'Lunch' ? '30 only' : '20 only') ? 'Not allocated' : 'Not required'); }; return `<tr><td>${esc(name(x.id))}</td><td>${status('Paid break')}</td><td>${status('Lunch')}</td><td>${program.filter(z => z.who === x.id).reduce((s, z) => s + z.e - z.s, 0)} / ${x.due}</td></tr>`; }).join('')}</tbody></table></div><div class=card><h2>Programming list</h2>${program.length ? table(program) : '<p>No requested programming block allocated.</p>'}</div><div class=card><h2>Review before use</h2>${issues.length ? issues.map(x => `<p class=warn>${esc(x)}</p>`).join('') : '<p class=good>No break timing warnings found; check coverage separately.</p>'}${deficits.map(z => `<p class=warn>${rooms[z.room]} ${fmt(z.s)}–${fmt(z.e)}: ${z.short} additional educator(s) indicated by ${modeAtt === 'actual' && att.some(a => a.kind === 'actual' && a.t === z.s) && z.e === z.s + 5 ? 'actual snapshot' : modeAtt === 'book' ? 'booking plan' : 'forecast'}.</p>`).join('')}<p>Room/group numerical checks govern scheduling. Whole-service minimum is reference only and never authorises coverage. Local shortages cannot be offset by surplus in another room. Existing shortages are flagged, not repaired. Floaters' own breaks before 14:30 assume they are not counted in room staffing. Three heuristic scheduling passes prioritise morning 20s and preferred lunch windows; earliest lunch is preferred; fallback may schedule earlier with warning. Existing shortages remain warnings. Scheduling may miss feasible arrangements. Floaters automatically return to their selected or handover room at 14:30 (or shift end if earlier). Programming can be adjacent to breaks but is not yet jointly optimised with them. Enter realistic morning attendance adjustments to validate self-coverage. Programming due is manually entered; no weekly persistence. Programming is allocated only when entered as due. No qualification or supervision checks.</p></div>`;
 }
 function decorateBreakList() {
     let model = latestReviewModel;
@@ -827,7 +840,7 @@ $('actualAdd').onclick = () => { let now = new Date(), t = fmt(now.getHours() * 
 $('addAttendance').onclick = () => { addAttendance(); $('attendance').lastElementChild.querySelector('input[type=time]')?.focus(); };
 function addProfileToToday(profile) {
     let breakStaff = profile.room === 'Break staff';
-    let row = addStaff([profile.name, breakStaff ? breakStaffRoom : profile.room, profile.start, profile.end, breakStaff ? 'Floater' : 'Room', profile.end, 'Both', Math.min(120, profile.due)]);
+    let row = addStaff([profile.name, breakStaff ? breakStaffRoom : profile.room, profile.start, profile.end, breakStaff ? 'Floater' : 'Room', 'Both', Math.min(120, profile.due)]);
     markDirty();
     return row;
 }
@@ -906,7 +919,7 @@ function hasIncompletePlannerInput() {
     if ([...$('staff').rows].some(row => {
         let name = row.querySelector('input[type=text]');
         let times = [...row.querySelectorAll('input[type=time]')];
-        return !name?.value.trim() || times.slice(0, 3).some(input => !input.value);
+        return !name?.value.trim() || times.slice(0, 2).some(input => !input.value);
     }))
         return true;
     if ([...$('attendance').rows].filter(row => row.dataset.base !== '1').some(row => !row.querySelector('input[type=time]')?.value))
@@ -1005,7 +1018,7 @@ function loadLocal() { try {
             $(id).value = v;
     } });
     $('staff').replaceChildren();
-    p.staff.forEach(a => { let r = addStaff(a.slice(0, 8)); [...r.querySelectorAll('input,select')].forEach((x, i) => { if (x.type === 'checkbox')
+    p.staff.forEach(values => { let a = normalizeStaffRow(values), r = addStaff(a.slice(0, 7)); [...r.querySelectorAll('input,select')].forEach((x, i) => { if (x.type === 'checkbox')
         x.checked = !!a[i];
     else
         x.value = a[i]; }); });
@@ -1057,7 +1070,8 @@ function applyPlannerPack(p) {
     });
     $('staff').replaceChildren();
     p.staff.forEach(a => {
-        let r = addStaff(a.slice(0, 8));
+        a = normalizeStaffRow(a);
+        let r = addStaff(a.slice(0, 7));
         [...r.querySelectorAll('input,select')].forEach((x, i) => {
             if (x.type === 'checkbox')
                 x.checked = !!a[i];
@@ -1091,7 +1105,7 @@ function loadDate(date, roster = [], initializeEmpty = false) {
         if (initializeEmpty) {
             $('staff').replaceChildren();
             if (Array.isArray(roster) && roster.length)
-                roster.forEach(a => addStaff(a.slice(0, 8)));
+                roster.forEach(a => addStaff(normalizeStaffRow(a).slice(0, 7)));
             [...$('attendance').rows].filter(row => row.dataset.base !== '1').forEach(row => row.remove());
             updateSnapshots();
         }
@@ -1109,7 +1123,7 @@ window.RatioFlowPlanner = {
         if (!Array.isArray(roster))
             throw Error('Roster must be a list.');
         $('staff').replaceChildren();
-        roster.forEach(a => addStaff(a.slice(0, 8)));
+        roster.forEach(a => addStaff(normalizeStaffRow(a).slice(0, 7)));
         markDirty();
     },
     exportBackup() {
