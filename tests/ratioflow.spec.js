@@ -156,6 +156,7 @@ test('adds a saved Break staff profile as break-list cover', async ({ page }) =>
   await expect(educator.locator('input[type="text"]')).toHaveValue('Break cover educator');
   await expect(educator.locator('select').nth(0)).toHaveValue('Break staff');
   await expect(educator.locator('select').nth(1)).toHaveValue('Floater');
+  await expect(educator.locator('input[aria-label="Return to room"]')).toHaveCount(0);
 
   await fillBookings(page);
   await openTodayStep(page, 4);
@@ -172,6 +173,33 @@ test('selecting Break staff in today roster assigns break-list cover', async ({ 
   await openTodayStep(page, 4);
   await page.getByRole('button', { name: 'Recalculate schedule' }).click();
   await expect(page.locator('#results')).toContainText('Break cover educator — cover availability');
+});
+
+test('removes return-to-room input and migrates older planner rows', async ({ page }) => {
+  await fillBookings(page);
+  await openTodayStep(page, 3);
+  await addPlannerEducator(page, 'Legacy educator');
+  await expect(page.getByRole('columnheader', { name: 'Return to room' })).toHaveCount(0);
+
+  const date = await page.locator('#rfDate').inputValue();
+  const legacyPack = await page.evaluate(() => {
+    const pack = window.RatioFlowPlanner.exportBackup();
+    pack.staff = [['Legacy educator', 'Nursery', '08:00', '16:00', 'Room', '14:30', '20 only', '0', false, '', false, false]];
+    return pack;
+  });
+  await page.evaluate(({ pack, date }) => {
+    localStorage.setItem('ratioflow-v7', JSON.stringify(pack));
+    const dates = JSON.parse(localStorage.getItem('ratioflow-v7-dates') || '{}');
+    dates[date] = pack;
+    localStorage.setItem('ratioflow-v7-dates', JSON.stringify(dates));
+  }, { pack: legacyPack, date });
+  await page.reload();
+  await openTodayStep(page, 3);
+
+  const restored = page.locator('#staff tr').first();
+  await expect(restored.locator('select').nth(2)).toHaveValue('20 only');
+  await expect(restored.locator('input[type="number"]')).toHaveValue('0');
+  await expect(restored.locator('input[type="time"]')).toHaveCount(3);
 });
 
 test('reports storage failures and rolls back an unsaved workspace change', async ({ page }) => {
@@ -577,12 +605,11 @@ test('maps Break staff to the rooms of the two earliest shifts', async ({ page }
 test('previews manager cover and persists the applied strategy', async ({ page }) => {
   await fillBookings(page, ['4', '0', '0', '0', '0', '0', '0', '0']);
   await openTodayStep(page, 3);
-  const educator = await addPlannerEducator(page, 'Room educator', { room: 'Nursery', start: '07:00', finish: '14:00' });
+  const educator = await addPlannerEducator(page, 'Room educator', { room: 'Nursery', start: '07:00', finish: '14:30' });
   await educator.locator('select').nth(2).selectOption('20 only');
   await addPlannerEducator(page, 'Manager', { room: 'Nursery', start: '08:00', finish: '14:30', role: 'Management relief' });
   const manager = page.locator('#staff tr').last();
   await manager.locator('select').nth(2).selectOption('None');
-  await manager.locator('input[type="time"]').nth(2).fill('14:00');
   await openTodayStep(page, 4);
   await page.locator('#advancedPlannerSettings summary').click();
   await page.locator('#maxwork').fill('480');
